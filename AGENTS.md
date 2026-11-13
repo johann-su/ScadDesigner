@@ -1,0 +1,42 @@
+# ScadDesigner — working on the code
+
+A Vite + React + three.js app with a pure TypeScript core, a Node side (native OpenSCAD, render service, MCP server) and no backend of its own. See README.md for what it does.
+
+## Layout
+
+| Path | What | Pure? |
+|---|---|---|
+| `src/core/scad/` | OpenSCAD lexer, statement-level parser, source tagging (`instrument.ts`), code ↔ tag lookups (`trace.ts`), log parsing | yes |
+| `src/core/mesh/` | Mesh type and utilities, STL/3MF/OBJ readers, STL writer, test primitives | yes |
+| `src/core/analysis/` | Signed distance (BVH), sampling, compare + hotspots, volume difference, sections, OpenSCAD snippets from sections, colour-map fields | yes |
+| `src/core/raster/` | Software rasteriser and PNG encoder for headless pictures | yes |
+| `src/engine/` | Engine interface, render pipeline, WebAssembly worker engine, HTTP engine, render-service wire format and argument check | pipeline/wire yes |
+| `src/workspace/` | The agent-facing workspace (target, render, compare, view, section, trace) as JSON + PNG | yes (engine injected) |
+| `src/node/` | Native OpenSCAD engine, project loading from disk, render service, MCP server | no |
+| `src/app/` | React UI, store (zustand), scene controller (three.js), analysis worker | no |
+
+Keep new logic in `src/core` (or `src/workspace`) with tests, and keep `src/app`/`src/node` as wiring. The browser and the MCP tools must keep producing the same numbers: both go through `renderProject` and `compareMeshes`.
+
+## Contracts the tests protect
+
+- **Colour tags** (`instrument.ts`): the outermost `color()` wins; children of `linear_extrude`/`rotate_extrude`/`hull`/`minkowski` lose their colour, so those operators are tagged themselves; cut faces keep the cutter's colour; tag colours are `(byte + 0.25) / 255` per channel so truncation and rounding both decode right; the rewrite never adds or removes a newline. `src/node/pipeline.native.test.ts` checks all of this against the real OpenSCAD — if it fails after an OpenSCAD upgrade, OpenSCAD's behaviour changed, not just our code.
+- **Deviation sign** (`compare.ts`): positive = the model is short of the target (missing material), negative = it overshoots (excess). Used by the stats, hotspots, maps, legends and every tool description.
+- **Render service** (`wire.ts`): accepts only the arguments the pipeline builds and paths inside the job; `wire.test.ts` checks that every job the pipeline makes passes. Add a new argument to both or the native engine breaks over HTTP.
+- **3MF reading** (`threemf.ts`): base materials and colour groups resolve to per-triangle RGB; components and build items are flattened with their transforms and the model unit.
+
+## Testing
+
+`npm test` runs `src/**/*.test.ts` with Node's test runner through `tsx` (`node:test` + `node:assert/strict`, no Vitest/Jest). Tests named `*.native.test.ts` need `openscad` (2025+, Manifold) and skip without it; set `OPENSCAD_BIN` to point at one.
+
+Write tests that assert observable behaviour and name the rule they protect ("a cut face carries the cutter's tag"), cover the edges where regressions hide, and build fixtures in memory (`src/core/mesh/primitives.ts`, renders through the native engine) rather than committing binary files. Don't assert exact floating-point strings — match the structure and check numbers within a tolerance.
+
+## Code organization
+
+- Route-like UI pieces live in `src/app/panels`, the editor in `src/app/editor`, the viewport in `src/app/viewer`; shared controls in `src/app/ui.tsx`.
+- Split on unrelated concerns, not line count; never define a component inside another component.
+- Long-running work stays off the main thread: OpenSCAD in `wasm.worker.ts`, comparison and colour maps in `analysis.worker.ts`.
+- Optional things degrade to off: no WebAssembly build → the native engine, no native OpenSCAD → the WebAssembly one, neither → a message saying how to get one.
+
+## Prose formatting
+
+Don't hard-wrap prose in comments, Markdown or issue/PR bodies: one line per paragraph or list item.

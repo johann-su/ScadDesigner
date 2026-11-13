@@ -1,0 +1,155 @@
+import { useEffect, useRef, useState } from "react";
+import { SceneController, type HoverInfo } from "./scene";
+import { useApp, type ModelMode, type TargetMode, type ViewName } from "../store";
+import { dropFiles, selectTags, setModelMode, setTargetMode } from "../actions";
+import { Segmented } from "../ui";
+
+const MODEL_MODES: { value: ModelMode; label: string; title: string }[] = [
+  { value: "source", label: "Parts", title: "Each piece of code in its own colour" },
+  { value: "plain", label: "Plain", title: "One colour" },
+  { value: "deviation", label: "Map", title: "Colour the model by its distance from the target" },
+];
+
+const TARGET_MODES: { value: TargetMode; label: string; title: string }[] = [
+  { value: "ghost", label: "Ghost", title: "See-through, over the model" },
+  { value: "solid", label: "Solid", title: "Opaque" },
+  { value: "deviation", label: "Map", title: "Colour the target by how far the model is from it" },
+  { value: "hidden", label: "Off", title: "Hide the target" },
+];
+
+const VIEWS: { value: ViewName; label: string }[] = [
+  { value: "iso", label: "Iso" },
+  { value: "top", label: "Top" },
+  { value: "front", label: "Front" },
+  { value: "right", label: "Right" },
+];
+
+export function Viewport() {
+  const host = useRef<HTMLDivElement>(null);
+  const scene = useRef<SceneController | null>(null);
+  const [hover, setHover] = useState<HoverInfo | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const modelMode = useApp((s) => s.modelMode);
+  const targetMode = useApp((s) => s.targetMode);
+  const hasTarget = useApp((s) => !!s.target);
+  const hasModel = useApp((s) => !!s.render?.ok);
+  const rendering = useApp((s) => s.rendering);
+  const comparing = useApp((s) => s.comparing);
+  const render = useApp((s) => s.render);
+  const tolerance = useApp((s) => s.tolerance);
+  const engineReady = useApp((s) => !!s.engine);
+
+  useEffect(() => {
+    const sc = new SceneController(host.current!, {
+      onPick: (tag) => selectTags(tag ? [tag] : []),
+      onHover: setHover,
+    });
+    scene.current = sc;
+    const sync = (s: ReturnType<typeof useApp.getState>, prev?: ReturnType<typeof useApp.getState>) => {
+      if (!prev || s.render !== prev.render) sc.setModel(s.render?.ok ? s.render.mesh : null, s.render?.ok ? s.render.triTags : null);
+      if (!prev || s.target !== prev.target) sc.setTarget(s.target?.mesh ?? null);
+      if (!prev || s.fields !== prev.fields) sc.setFields(s.fields, s.fields?.tolerance ?? s.tolerance);
+      if (!prev || s.modelMode !== prev.modelMode || s.targetMode !== prev.targetMode) sc.setModes(s.modelMode, s.targetMode);
+      if (!prev || s.selected !== prev.selected || s.cursorTags !== prev.cursorTags) sc.setEmphasis(s.selected.length ? s.selected : s.cursorTags);
+      if (s.focus && s.focus !== prev?.focus) sc.frameBox(s.focus.min, s.focus.max);
+      if (s.view && s.view !== prev?.view) sc.setView(s.view.name);
+      if (!prev || s.sectionResult !== prev.sectionResult) sc.setSection(s.sectionResult);
+    };
+    sync(useApp.getState());
+    const unsub = useApp.subscribe((s, prev) => sync(s, prev));
+    return () => {
+      unsub();
+      sc.dispose();
+    };
+  }, []);
+
+  const site = hover?.tag && render?.tags[hover.tag - 1];
+  const showMapLegend = (modelMode === "deviation" && hasModel) || (targetMode === "deviation" && hasTarget);
+
+  return (
+    <section
+      className={`viewport${dragging ? " is-dropping" : ""}`}
+      aria-label="3D view"
+      onDragOver={(e) => {
+        e.preventDefault();
+        setDragging(true);
+      }}
+      onDragLeave={() => setDragging(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragging(false);
+        void dropFiles(e.dataTransfer.files);
+      }}
+    >
+      <div className="viewport-canvas" ref={host} />
+
+      <div className="viewport-bar viewport-bar-top">
+        <Segmented label="Model" value={modelMode} options={MODEL_MODES} onChange={setModelMode} disabled={!hasModel} disabledValues={hasTarget ? [] : ["deviation"]} />
+        <Segmented label="Target" value={targetMode} options={TARGET_MODES} onChange={setTargetMode} disabled={!hasTarget} disabledValues={hasModel ? [] : ["deviation"]} />
+      </div>
+
+      <div className="viewport-bar viewport-bar-bottom">
+        <div className="button-row" role="group" aria-label="Views">
+          {VIEWS.map((v) => (
+            <button key={v.value} className="chip" onClick={() => useApp.setState({ view: { name: v.value, seq: Date.now() } })}>
+              {v.label}
+            </button>
+          ))}
+          <button className="chip" onClick={() => scene.current?.frameAll()} title="Fit everything in view">
+            Fit
+          </button>
+        </div>
+        {(rendering || comparing) && <span className="busy">{rendering ? "Rendering…" : "Comparing…"}</span>}
+      </div>
+
+      {showMapLegend && (
+        <div className="map-legend" aria-label="Deviation colours">
+          <span className="swatch excess-far" />
+          <span className="swatch excess" />
+          <span className="swatch within" />
+          <span className="swatch missing" />
+          <span className="swatch missing-far" />
+          <div className="map-legend-labels">
+            <span>−{fmt(tolerance * 5)}</span>
+            <span>±{fmt(tolerance)} mm</span>
+            <span>+{fmt(tolerance * 5)}</span>
+          </div>
+          <div className="map-legend-words">
+            <span>model too big</span>
+            <span>model too small</span>
+          </div>
+        </div>
+      )}
+
+      {hover && (site || hover.deviation !== undefined) && (
+        <div className="hover-card" style={{ left: hover.x + 14, top: hover.y + 14 }}>
+          {site && (
+            <div>
+              <span className="hover-line">line {site.line}</span> <code>{site.snippet}</code>
+            </div>
+          )}
+          {hover.deviation !== undefined && (
+            <div className={hover.deviation > tolerance ? "is-missing" : hover.deviation < -tolerance ? "is-excess" : "is-within"}>
+              {hover.deviation >= 0 ? "+" : "−"}
+              {fmt(Math.abs(hover.deviation))} mm {hover.deviation > tolerance ? "short of the target" : hover.deviation < -tolerance ? "past the target" : "on target"}
+            </div>
+          )}
+        </div>
+      )}
+
+      {!hasModel && !hasTarget && !rendering && (
+        <div className="viewport-empty">
+          {engineReady ? (
+            <p>Drop a mesh here to recreate it, or a .scad file to open it.</p>
+          ) : (
+            <p>Looking for OpenSCAD…</p>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function fmt(v: number): string {
+  return v >= 10 ? v.toFixed(1) : v >= 1 ? v.toFixed(2) : v.toFixed(3).replace(/0+$/, "").replace(/\.$/, "");
+}

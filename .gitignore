@@ -1,0 +1,7 @@
+node_modules/
+dist/
+# The OpenSCAD WebAssembly build is fetched by `npm run fetch:openscad`, not committed (11 MB, GPL — see README).
+public/openscad/*
+!public/openscad/.gitkeep
+.DS_Store
+*.local

@@ -1,0 +1,92 @@
+# ScadDesigner
+
+An OpenSCAD workspace for recreating a mesh as code, in the browser and for AI agents. Open the mesh you want (a scan, a download, an old STL), write OpenSCAD next to it, and see after every render how far the model is from the target: as one number, as a colour map, per line of code, and as a list of the places where material is missing or in excess. Click a face to jump to the code that made it; put the cursor on a line to see what it makes.
+
+Everything an agent needs is also available headless over MCP — render, compare, pictures, sections, code ↔ geometry tracing — so Claude Code, Codex or any MCP client can run the same loop: measure the target, write `.scad`, render, compare, fix.
+
+## Quick start
+
+```sh
+npm install
+npm run fetch:openscad   # OpenSCAD's WebAssembly build + BOSL2 into public/ (pinned, checksum-verified)
+npm run dev              # http://localhost:5173
+```
+
+Drop a mesh (STL, 3MF, OBJ) on the view, or press **Try an example** under Target.
+
+### Engines
+
+| Engine | Where it runs | When |
+|---|---|---|
+| **In the browser** | OpenSCAD compiled to WebAssembly, in a worker. Nothing leaves your machine. | Default when `npm run fetch:openscad` has run. |
+| **Native** | The `openscad` on your machine, behind the dev server (`/api`). Much faster on heavy models (Manifold uses every core). | Offered whenever `npm run dev` finds OpenSCAD 2025+ on the `PATH` (or `OPENSCAD_BIN`). |
+
+Switch in the top bar. A static build (`npm run build`) has only the WebAssembly engine, unless `VITE_RENDER_URL` points it at a render service (`npm run render-server`, loopback only).
+
+Tracing needs OpenSCAD's **Manifold** backend (the default in 2025+ builds): it is what keeps per-triangle colours through booleans.
+
+## Using it
+
+- **Target** — open the mesh to recreate. **Centre on bed** puts it on Z = 0 centred on X/Y; **Corner to origin** puts its lowest corner at the origin, where `cube([w, d, h])` starts. Model in the target's frame.
+- **Render** with Ctrl/Cmd+Enter (or let **Auto** render when you stop typing). Errors and warnings appear on their lines and in the console.
+- **Fit** — the share of the target within ±tolerance of the model, the RMS deviation, and the volume of material missing and in excess. Change the tolerance in place.
+- **Parts** — every piece of geometry by the line of code that made it, with how far that part is off. The editor's gutter shows the same colours as the viewport's **Parts** mode.
+- **Where it is off** — connected regions past the tolerance, *missing material* (the model is short of the target) or *excess material* (it overshoots), with the code nearest each. Click one to zoom there.
+- **Map** — colour the target (or the model) by deviation: green within tolerance, yellow→red where the model is too small, cyan→blue where it is too big. Hover for the value.
+- **Section** — cut target and model at a plane, read the outline and hole sizes (circles and rectangles are recognised), and **Copy as OpenSCAD** to paste the outline into `linear_extrude()`.
+- **Parameters** — the customizer parameters of your file, as OpenSCAD itself reads them.
+- **Open…** keeps the file linked where the browser allows it (Chrome, Edge): **Save** writes back, and edits made on disk — by you in another editor or by an agent — load and render here automatically.
+
+## Agents
+
+### MCP (headless)
+
+```sh
+claude mcp add scad-designer -- npx tsx /path/to/ScadDesigner/src/node/mcp/main.ts   # Claude Code
+codex mcp add scad-designer -- npx tsx /path/to/ScadDesigner/src/node/mcp/main.ts    # Codex
+```
+
+It renders with the native OpenSCAD on the machine (`OPENSCAD_BIN`, or `openscad` on the `PATH`). The agent edits `.scad` files with its own file tools and uses these:
+
+| Tool | What it does |
+|---|---|
+| `open_target` | Open the mesh to recreate, optionally scaled, rotated, moved or placed on the bed. |
+| `render` | Render a `.scad` file (and what it includes); returns diagnostics with lines and the surface each line made. |
+| `compare` | Deviation both ways, volume missing/excess, the worst parts by line, hotspots with the nearest code. |
+| `view` | A picture: parts coloured by source line, deviation maps, the target as a ghost; any view, zoomed to a region. |
+| `section` | Outlines at a plane as circles, rectangles and polygons, a picture, and the target's outline as OpenSCAD. |
+| `trace` | What a line of code makes, or which line made the surface at a point. |
+| `params`, `export_model`, `status` | Customizer parameters, STL export, workspace state. |
+
+Open the same `.scad` in the browser with **Open…** and it follows the agent's edits live. A guide for the workflow is in [skills/recreate-mesh/SKILL.md](skills/recreate-mesh/SKILL.md).
+
+### In the browser
+
+`window.scadDesigner` drives the open workspace from the devtools console or browser automation (Chrome DevTools MCP, Playwright MCP): `state()`, `setSource(text)`, `render()`, `openTarget(url)`, `compare(tolerance)`, `show({ model, target, view })`, `selectLine(n)`.
+
+## How a face finds its code
+
+Before rendering, the sources are rewritten so every call that makes geometry is wrapped in `color([r, g, b])` whose 24-bit colour *is* an id for that call. OpenSCAD's Manifold backend keeps per-triangle colours through `difference()`, `union()` and `intersection()` and writes them into the 3MF, so reading the triangle colours back gives triangle → call site. The rewrite never adds a line, so OpenSCAD's line numbers still match your code. What this means in practice:
+
+- A hole's wall belongs to the cylinder that cut it.
+- `linear_extrude`, `rotate_extrude`, `hull` and `minkowski` are traced as a whole (OpenSCAD drops the colours of their children).
+- A module used twice puts the same id on both copies: tracing is per line of code, not per instance.
+- Calls into libraries (BOSL2's `cuboid()`) are traced at your call; children attached to a library call trace to that call.
+- Your own `color()` calls are ignored in the traced render (an outer colour would override the ids).
+- A file that does not parse renders untraced; OpenSCAD's error is shown as usual.
+
+Not there yet: `text()` in the WebAssembly engine (no fonts are mounted), multi-file projects in the browser (the MCP tools read includes from disk), a live agent ↔ tab bridge beyond the linked file and `window.scadDesigner`.
+
+## Development
+
+```sh
+npm test          # unit tests; the OpenSCAD integration tests run when openscad is installed
+npm run typecheck
+npm run build
+```
+
+`src/core` is pure logic (parser, tagging, meshes, comparison, sections, rasteriser) with tests next to it; `src/engine` runs OpenSCAD (WebAssembly worker, HTTP, the render pipeline); `src/node` is the native engine, the render service and the MCP server; `src/workspace` is the agent-facing workspace both share; `src/app` is the React UI. Conventions are in [AGENTS.md](AGENTS.md).
+
+## Licences
+
+No licence has been chosen for this code yet. OpenSCAD (GPL-2.0-or-later) is not part of it: the WebAssembly build is downloaded by `npm run fetch:openscad`, served as a separate file and run as a separate program, and the native one is whatever is installed. BOSL2 is BSD-2-Clause. Fonts are Overpass and Overpass Mono (SIL OFL 1.1).

@@ -1,0 +1,359 @@
+// A small software rasterizer for pictures an agent can look at: orthographic views of the model and the target (solid, ghosted or colour-mapped), with feature edges, and 2D plots of sections. It runs anywhere — Node with no GPU, a worker — so headless tools return the same pictures the app would show. Rendered at 2x and box-filtered down for anti-aliasing.
+
+import { bounds as meshBounds, triangleNormals, type Bounds } from "@/core/mesh/mesh";
+import type { RGB } from "@/core/colormap";
+
+export type Vec3 = [number, number, number];
+export type ViewName = "iso" | "top" | "bottom" | "front" | "back" | "left" | "right";
+
+export interface Layer {
+  positions: Float32Array;
+  indices: Uint32Array;
+  /** rgb per vertex, interpolated across triangles. */
+  vertexColors?: Float32Array;
+  /** rgb per triangle. */
+  triColors?: Float32Array;
+  color?: RGB;
+  /** Below 1 the layer is drawn as a see-through ghost over the opaque ones. */
+  opacity?: number;
+  /** Outline creases and open edges. */
+  edges?: boolean;
+  /** Take the edges from this mesh instead — the unrefined original of a colour-mapped layer, whose refinement grid is no feature. */
+  edgeSource?: { positions: Float32Array; indices: Uint32Array };
+}
+
+export interface RenderSpec {
+  view: ViewName | Vec3;
+  width: number;
+  height: number;
+  /** Region to frame (default: everything drawn). */
+  fit?: Bounds;
+  background?: RGB;
+  /** Share of the image left empty around the framed region (default 0.06). */
+  margin?: number;
+}
+
+export interface Image {
+  width: number;
+  height: number;
+  rgba: Uint8ClampedArray;
+}
+
+interface Camera {
+  /** Unit vector from the scene towards the eye. */
+  w: Vec3;
+  u: Vec3;
+  v: Vec3;
+}
+
+const VIEW_DIRS: Record<ViewName, { w: Vec3; up: Vec3 }> = {
+  // OpenSCAD's default angle: from the front right, above.
+  iso: { w: [0.55, -0.7, 0.45], up: [0, 0, 1] },
+  top: { w: [0, 0, 1], up: [0, 1, 0] },
+  bottom: { w: [0, 0, -1], up: [0, -1, 0] },
+  front: { w: [0, -1, 0], up: [0, 0, 1] },
+  back: { w: [0, 1, 0], up: [0, 0, 1] },
+  left: { w: [-1, 0, 0], up: [0, 0, 1] },
+  right: { w: [1, 0, 0], up: [0, 0, 1] },
+};
+
+export function cameraFor(view: ViewName | Vec3): Camera {
+  const spec = typeof view === "string" ? VIEW_DIRS[view] : { w: view, up: Math.abs(view[2]) > 0.95 * Math.hypot(...view) ? ([0, 1, 0] as Vec3) : ([0, 0, 1] as Vec3) };
+  const w = normalize(spec.w);
+  const u = normalize(cross(spec.up, w));
+  const v = cross(w, u);
+  return { w, u, v };
+}
+
+const SS = 2;
+
+export function renderLayers(layers: Layer[], spec: RenderSpec): Image {
+  const W = spec.width * SS;
+  const H = spec.height * SS;
+  const cam = cameraFor(spec.view);
+  const bg = spec.background ?? [0.97, 0.97, 0.98];
+
+  // Frame: project the region's corners.
+  const region = spec.fit ?? unionBounds(layers.map((l) => meshBounds({ positions: l.positions, indices: l.indices })));
+  let xmin = Infinity, xmax = -Infinity, ymin = Infinity, ymax = -Infinity;
+  for (const x of [region.min[0], region.max[0]]) for (const y of [region.min[1], region.max[1]]) for (const z of [region.min[2], region.max[2]]) {
+    const px = x * cam.u[0] + y * cam.u[1] + z * cam.u[2];
+    const py = x * cam.v[0] + y * cam.v[1] + z * cam.v[2];
+    xmin = Math.min(xmin, px);
+    xmax = Math.max(xmax, px);
+    ymin = Math.min(ymin, py);
+    ymax = Math.max(ymax, py);
+  }
+  const margin = spec.margin ?? 0.06;
+  const scale = Math.min((W * (1 - 2 * margin)) / (xmax - xmin || 1), (H * (1 - 2 * margin)) / (ymax - ymin || 1));
+  const xc = (xmin + xmax) / 2;
+  const yc = (ymin + ymax) / 2;
+  const toScreen = (x: number, y: number, z: number): Vec3 => {
+    const px = x * cam.u[0] + y * cam.u[1] + z * cam.u[2];
+    const py = x * cam.v[0] + y * cam.v[1] + z * cam.v[2];
+    const pz = x * cam.w[0] + y * cam.w[1] + z * cam.w[2];
+    return [W / 2 + (px - xc) * scale, H / 2 - (py - yc) * scale, pz];
+  };
+
+  const light1 = normalize([cam.w[0] + 0.35 * cam.u[0] + 0.6 * cam.v[0], cam.w[1] + 0.35 * cam.u[1] + 0.6 * cam.v[1], cam.w[2] + 0.35 * cam.u[2] + 0.6 * cam.v[2]]);
+  const light2 = normalize([cam.w[0] - 0.7 * cam.u[0] - 0.2 * cam.v[0], cam.w[1] - 0.7 * cam.u[1] - 0.2 * cam.v[1], cam.w[2] - 0.7 * cam.u[2] - 0.2 * cam.v[2]]);
+
+  const depth = new Float32Array(W * H).fill(-Infinity);
+  const color = new Float32Array(W * H * 3);
+  for (let i = 0; i < W * H; i++) color.set(bg, 3 * i);
+  const ghostDepth = new Float32Array(W * H).fill(-Infinity);
+  const ghostColor = new Float32Array(W * H * 4);
+
+  const drawLayer = (layer: Layer, ghost: boolean) => {
+    const pos = layer.positions;
+    const idx = layer.indices;
+    const normals = triangleNormals({ positions: pos, indices: idx });
+    const zbuf = ghost ? ghostDepth : depth;
+    const nv = pos.length / 3;
+    const screen = new Float32Array(nv * 3);
+    for (let i = 0; i < nv; i++) screen.set(toScreen(pos[3 * i], pos[3 * i + 1], pos[3 * i + 2]), 3 * i);
+    const base = layer.color ?? [0.75, 0.76, 0.8];
+    for (let f = 0; f < idx.length / 3; f++) {
+      const a = idx[3 * f], b = idx[3 * f + 1], c = idx[3 * f + 2];
+      const x0 = screen[3 * a], y0 = screen[3 * a + 1], z0 = screen[3 * a + 2];
+      const x1 = screen[3 * b], y1 = screen[3 * b + 1], z1 = screen[3 * b + 2];
+      const x2 = screen[3 * c], y2 = screen[3 * c + 1], z2 = screen[3 * c + 2];
+      const area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
+      if (Math.abs(area) < 1e-9) continue;
+      let nx = normals[3 * f], ny = normals[3 * f + 1], nz = normals[3 * f + 2];
+      if (nx * cam.w[0] + ny * cam.w[1] + nz * cam.w[2] < 0) {
+        nx = -nx;
+        ny = -ny;
+        nz = -nz;
+      }
+      const shade = 0.36 + 0.56 * Math.max(0, nx * light1[0] + ny * light1[1] + nz * light1[2]) + 0.16 * Math.max(0, nx * light2[0] + ny * light2[1] + nz * light2[2]);
+      const minX = Math.max(0, Math.floor(Math.min(x0, x1, x2)));
+      const maxX = Math.min(W - 1, Math.ceil(Math.max(x0, x1, x2)));
+      const minY = Math.max(0, Math.floor(Math.min(y0, y1, y2)));
+      const maxY = Math.min(H - 1, Math.ceil(Math.max(y0, y1, y2)));
+      const vc = layer.vertexColors;
+      const tc = layer.triColors;
+      for (let py = minY; py <= maxY; py++) {
+        const sy = py + 0.5;
+        for (let px = minX; px <= maxX; px++) {
+          const sx = px + 0.5;
+          const w0 = ((x1 - sx) * (y2 - sy) - (x2 - sx) * (y1 - sy)) / area;
+          const w1 = ((x2 - sx) * (y0 - sy) - (x0 - sx) * (y2 - sy)) / area;
+          const w2 = 1 - w0 - w1;
+          if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+          const z = w0 * z0 + w1 * z1 + w2 * z2;
+          const p = py * W + px;
+          if (z <= zbuf[p]) continue;
+          zbuf[p] = z;
+          let r: number, g: number, bl: number;
+          if (vc) {
+            r = w0 * vc[3 * a] + w1 * vc[3 * b] + w2 * vc[3 * c];
+            g = w0 * vc[3 * a + 1] + w1 * vc[3 * b + 1] + w2 * vc[3 * c + 1];
+            bl = w0 * vc[3 * a + 2] + w1 * vc[3 * b + 2] + w2 * vc[3 * c + 2];
+          } else if (tc) {
+            r = tc[3 * f];
+            g = tc[3 * f + 1];
+            bl = tc[3 * f + 2];
+          } else {
+            [r, g, bl] = base;
+          }
+          if (ghost) {
+            ghostColor[4 * p] = r * shade;
+            ghostColor[4 * p + 1] = g * shade;
+            ghostColor[4 * p + 2] = bl * shade;
+            ghostColor[4 * p + 3] = layer.opacity ?? 0.35;
+          } else {
+            color[3 * p] = r * shade;
+            color[3 * p + 1] = g * shade;
+            color[3 * p + 2] = bl * shade;
+          }
+        }
+      }
+    }
+  };
+
+  for (const layer of layers) if ((layer.opacity ?? 1) >= 1) drawLayer(layer, false);
+  // Edges of opaque layers before ghosts, so a ghost in front dims them too.
+  const depthSpan = depthRange(depth);
+  for (const layer of layers) if ((layer.opacity ?? 1) >= 1 && layer.edges) drawEdges(layer, toScreen, depth, color, W, H, depthSpan * 0.004, [0.12, 0.13, 0.16], 0.75);
+  for (const layer of layers) if ((layer.opacity ?? 1) < 1) drawLayer(layer, true);
+  // A ghost surface lying on a solid one (the target's face where the model already matches it) must not tint it: only a ghost clearly in front counts.
+  const ghostBias = depthSpan * 0.002;
+  for (let p = 0; p < W * H; p++) {
+    if (ghostDepth[p] === -Infinity || ghostDepth[p] <= depth[p] + ghostBias) continue;
+    const a = ghostColor[4 * p + 3];
+    for (let k = 0; k < 3; k++) color[3 * p + k] = color[3 * p + k] * (1 - a) + ghostColor[4 * p + k] * a;
+  }
+
+  // Downsample.
+  const out = new Uint8ClampedArray(spec.width * spec.height * 4);
+  for (let y = 0; y < spec.height; y++) {
+    for (let x = 0; x < spec.width; x++) {
+      for (let k = 0; k < 3; k++) {
+        let s = 0;
+        for (let dy = 0; dy < SS; dy++) for (let dx = 0; dx < SS; dx++) s += color[3 * ((y * SS + dy) * W + x * SS + dx) + k];
+        out[4 * (y * spec.width + x) + k] = Math.round((s / (SS * SS)) * 255);
+      }
+      out[4 * (y * spec.width + x) + 3] = 255;
+    }
+  }
+  return { width: spec.width, height: spec.height, rgba: out };
+}
+
+function depthRange(depth: Float32Array): number {
+  let lo = Infinity, hi = -Infinity;
+  for (const d of depth) {
+    if (d === -Infinity) continue;
+    if (d < lo) lo = d;
+    if (d > hi) hi = d;
+  }
+  return hi > lo ? hi - lo : 1;
+}
+
+/** Creases sharper than ~35° and open edges, depth-tested against the opaque surfaces. */
+function drawEdges(layer: Layer, toScreen: (x: number, y: number, z: number) => Vec3, depth: Float32Array, color: Float32Array, W: number, H: number, bias: number, ink: RGB, alpha: number): void {
+  const pos = layer.edgeSource?.positions ?? layer.positions;
+  const idx = layer.edgeSource?.indices ?? layer.indices;
+  const normals = triangleNormals({ positions: pos, indices: idx });
+  const nv = pos.length / 3;
+  const faces = new Map<number, number[]>();
+  for (let f = 0; f < idx.length / 3; f++) {
+    for (let k = 0; k < 3; k++) {
+      const a = idx[3 * f + k], b = idx[3 * f + ((k + 1) % 3)];
+      const key = a < b ? a * nv + b : b * nv + a;
+      const list = faces.get(key);
+      if (list) list.push(f);
+      else faces.set(key, [f]);
+    }
+  }
+  const cosLimit = Math.cos((35 * Math.PI) / 180);
+  for (const [key, list] of faces) {
+    let feature = list.length !== 2;
+    if (!feature) {
+      const [f, g] = list;
+      const dot = normals[3 * f] * normals[3 * g] + normals[3 * f + 1] * normals[3 * g + 1] + normals[3 * f + 2] * normals[3 * g + 2];
+      feature = dot < cosLimit;
+    }
+    if (!feature) continue;
+    const a = Math.floor(key / nv), b = key % nv;
+    const p0 = toScreen(pos[3 * a], pos[3 * a + 1], pos[3 * a + 2]);
+    const p1 = toScreen(pos[3 * b], pos[3 * b + 1], pos[3 * b + 2]);
+    const steps = Math.ceil(Math.max(Math.abs(p1[0] - p0[0]), Math.abs(p1[1] - p0[1]))) + 1;
+    for (let s = 0; s <= steps; s++) {
+      const t = s / steps;
+      const x = Math.round(p0[0] + (p1[0] - p0[0]) * t - 0.5);
+      const y = Math.round(p0[1] + (p1[1] - p0[1]) * t - 0.5);
+      const z = p0[2] + (p1[2] - p0[2]) * t;
+      for (const [ox, oy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+        const px = x + ox, py = y + oy;
+        if (px < 0 || py < 0 || px >= W || py >= H) continue;
+        const p = py * W + px;
+        if (z < depth[p] - bias) continue;
+        for (let k = 0; k < 3; k++) color[3 * p + k] = color[3 * p + k] * (1 - alpha) + ink[k] * alpha;
+      }
+    }
+  }
+}
+
+export interface PlotSeries {
+  loops: [number, number][][];
+  color: RGB;
+  /** Line width in output pixels (default 2). */
+  width?: number;
+  closed?: boolean;
+}
+
+/** 2D line plot on a millimetre grid (1-2-5 steps), y up — for sections. */
+export function plotLoops(series: PlotSeries[], width: number, height: number): Image & { grid: number; min: [number, number]; max: [number, number] } {
+  const W = width * SS;
+  const H = height * SS;
+  let xmin = Infinity, xmax = -Infinity, ymin = Infinity, ymax = -Infinity;
+  for (const s of series) for (const loop of s.loops) for (const [x, y] of loop) {
+    xmin = Math.min(xmin, x);
+    xmax = Math.max(xmax, x);
+    ymin = Math.min(ymin, y);
+    ymax = Math.max(ymax, y);
+  }
+  if (!Number.isFinite(xmin)) {
+    xmin = ymin = -1;
+    xmax = ymax = 1;
+  }
+  const margin = 0.08;
+  const scale = Math.min((W * (1 - 2 * margin)) / (xmax - xmin || 1), (H * (1 - 2 * margin)) / (ymax - ymin || 1));
+  const cx = (xmin + xmax) / 2, cy = (ymin + ymax) / 2;
+  const sx = (x: number) => W / 2 + (x - cx) * scale;
+  const sy = (y: number) => H / 2 - (y - cy) * scale;
+  const color = new Float32Array(W * H * 3).fill(1);
+  const plot = (x: number, y: number, rgb: RGB, a: number, r: number) => {
+    for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+      const px = Math.round(x) + dx, py = Math.round(y) + dy;
+      if (px < 0 || py < 0 || px >= W || py >= H) continue;
+      const p = py * W + px;
+      for (let k = 0; k < 3; k++) color[3 * p + k] = color[3 * p + k] * (1 - a) + rgb[k] * a;
+    }
+  };
+  const line = (x0: number, y0: number, x1: number, y1: number, rgb: RGB, a: number, r: number) => {
+    const steps = Math.ceil(Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0))) + 1;
+    for (let s = 0; s <= steps; s++) plot(x0 + ((x1 - x0) * s) / steps, y0 + ((y1 - y0) * s) / steps, rgb, a, r);
+  };
+  // Grid.
+  const span = Math.max(xmax - xmin, ymax - ymin) || 1;
+  const grid = niceStep(span / 8);
+  const gx0 = Math.floor((cx - W / 2 / scale) / grid) * grid;
+  const gy0 = Math.floor((cy - H / 2 / scale) / grid) * grid;
+  for (let gx = gx0; sx(gx) < W; gx += grid) {
+    const axis = Math.abs(gx) < grid / 2;
+    line(sx(gx), 0, sx(gx), H, axis ? [0.45, 0.47, 0.52] : [0.88, 0.89, 0.91], 1, axis ? 1 : 0);
+  }
+  for (let gy = gy0; sy(gy) > 0; gy += grid) {
+    const axis = Math.abs(gy) < grid / 2;
+    line(0, sy(gy), W, sy(gy), axis ? [0.45, 0.47, 0.52] : [0.88, 0.89, 0.91], 1, axis ? 1 : 0);
+  }
+  for (const s of series) {
+    const r = Math.max(0, Math.round(((s.width ?? 2) * SS) / 2) - 1);
+    for (const loop of s.loops) {
+      const n = loop.length;
+      const segs = s.closed === false ? n - 1 : n;
+      for (let i = 0; i < segs; i++) {
+        const [x0, y0] = loop[i];
+        const [x1, y1] = loop[(i + 1) % n];
+        line(sx(x0), sy(y0), sx(x1), sy(y1), s.color, 0.9, r);
+      }
+    }
+  }
+  const out = new Uint8ClampedArray(width * height * 4);
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    for (let k = 0; k < 3; k++) {
+      let s = 0;
+      for (let dy = 0; dy < SS; dy++) for (let dx = 0; dx < SS; dx++) s += color[3 * ((y * SS + dy) * W + x * SS + dx) + k];
+      out[4 * (y * width + x) + k] = Math.round((s / (SS * SS)) * 255);
+    }
+    out[4 * (y * width + x) + 3] = 255;
+  }
+  return { width, height, rgba: out, grid, min: [xmin, ymin], max: [xmax, ymax] };
+}
+
+export function niceStep(raw: number): number {
+  const p = Math.pow(10, Math.floor(Math.log10(raw)));
+  const m = raw / p;
+  return (m < 1.5 ? 1 : m < 3.5 ? 2 : m < 7.5 ? 5 : 10) * p;
+}
+
+export function unionBounds(list: Bounds[]): Bounds {
+  const min: Vec3 = [Infinity, Infinity, Infinity];
+  const max: Vec3 = [-Infinity, -Infinity, -Infinity];
+  for (const b of list) for (let k = 0; k < 3; k++) {
+    min[k] = Math.min(min[k], b.min[k]);
+    max[k] = Math.max(max[k], b.max[k]);
+  }
+  return { min, max };
+}
+
+function cross(a: Vec3, b: Vec3): Vec3 {
+  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+}
+
+function normalize(a: Vec3): Vec3 {
+  const l = Math.hypot(a[0], a[1], a[2]) || 1;
+  return [a[0] / l, a[1] / l, a[2] / l];
+}

@@ -1,0 +1,419 @@
+// The workspace as an agent sees it: a target mesh, the latest render with its source tags, and the measurements between them — as plain JSON and PNG bytes, independent of where it runs. The MCP server wraps it with file access; the browser can hand the same methods to an agent bridge.
+//
+// Everything is in millimetres. Deviation is signed as in core/analysis/compare.ts: positive = the model is short of the target (missing material), negative = it overshoots (excess).
+
+import { bounds, boundsSize, openEdgeCount, surfaceArea, transformMesh, triangleAreas, volume, type Bounds, type Mesh } from "@/core/mesh/mesh";
+import { compareMeshes, type CompareResult } from "@/core/analysis/compare";
+import { volumeDifference, type VolumeDifference } from "@/core/analysis/volume";
+import { SurfaceQuery } from "@/core/analysis/surface";
+import { deviationField } from "@/core/analysis/field";
+import { axisPlane, frameFor, sectionMesh, type Section, type SectionFrame, type Vec3 } from "@/core/analysis/section";
+import { sectionToScad } from "@/core/analysis/section-scad";
+import { deviationColor, MODEL_COLOR, rgbHex, TARGET_COLOR, tagColor } from "@/core/colormap";
+import { plotLoops, renderLayers, unionBounds, type Layer, type ViewName } from "@/core/raster/raster";
+import { encodePng } from "@/core/raster/png";
+import { renderProject, type ParamValue, type Project, type RenderOutput } from "@/engine/pipeline";
+import type { SourceTag } from "@/core/scad/instrument";
+import type { Engine } from "@/engine/types";
+
+export interface TargetTransform {
+  /** Degrees about X, then Y, then Z — OpenSCAD's rotate([x, y, z]). */
+  rotate?: Vec3;
+  translate?: Vec3;
+  scale?: number;
+  /** After the transform: "bed" centres it on X/Y and stands it on Z=0, "origin" centres it. */
+  place?: "none" | "bed" | "origin";
+}
+
+export interface ToolImage {
+  png: Uint8Array;
+  width: number;
+  height: number;
+}
+
+export class WorkspaceError extends Error {}
+
+interface TargetState {
+  name: string;
+  mesh: Mesh;
+  query?: SurfaceQuery;
+}
+
+interface ModelState {
+  project: Project;
+  output: RenderOutput;
+  query?: SurfaceQuery;
+}
+
+const round = (v: number, digits = 3) => {
+  const f = 10 ** digits;
+  return Math.round(v * f) / f;
+};
+const roundVec = (v: ArrayLike<number>, digits = 3) => Array.from(v, (x) => round(x, digits));
+
+export class Workspace {
+  target: TargetState | null = null;
+  model: ModelState | null = null;
+  tolerance = 0.1;
+
+  constructor(readonly engine: Engine) {}
+
+  setTarget(name: string, mesh: Mesh, transform: TargetTransform = {}) {
+    let m = mesh;
+    if (transform.scale && transform.scale !== 1) m = transformMesh(m, scaleMatrix(transform.scale));
+    if (transform.rotate) m = transformMesh(m, rotationMatrix(transform.rotate));
+    if (transform.translate) m = transformMesh(m, translationMatrix(transform.translate));
+    if (transform.place && transform.place !== "none") {
+      const b = bounds(m);
+      const c = [(b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2];
+      m = transformMesh(m, translationMatrix([-c[0], -c[1], transform.place === "bed" ? -b.min[2] : -c[2]]));
+    }
+    this.target = { name, mesh: m };
+    return this.targetInfo();
+  }
+
+  targetInfo() {
+    const t = this.requireTarget();
+    const b = bounds(t.mesh);
+    const open = openEdgeCount(t.mesh);
+    return {
+      name: t.name,
+      triangles: t.mesh.indices.length / 3,
+      bounds: { min: roundVec(b.min), max: roundVec(b.max), size: roundVec(boundsSize(b)) },
+      volume: open === 0 ? round(volume(t.mesh), 1) : null,
+      area: round(surfaceArea(t.mesh), 1),
+      watertight: open === 0,
+      ...(open > 0 ? { openEdges: open, note: "The target is not closed: signs near its rims and the volume comparison are unreliable." } : {}),
+    };
+  }
+
+  async render(project: Project, parameters?: Record<string, ParamValue>, signal?: AbortSignal) {
+    const output = await renderProject(this.engine, project, { parameters, signal });
+    if (output.ok) this.model = { project, output };
+    return this.renderSummary(output);
+  }
+
+  renderSummary(output: RenderOutput) {
+    const base = {
+      ok: output.ok,
+      ms: Math.round(output.ms),
+      diagnostics: output.diagnostics.slice(0, 40),
+      echo: output.echo.slice(0, 40),
+      ...(output.traceNote ? { traceNote: output.traceNote } : {}),
+    };
+    if (!output.ok || !output.mesh) return base;
+    const mesh = output.mesh;
+    const b = bounds(mesh);
+    const open = openEdgeCount(mesh);
+    const parts = this.partsOf(output);
+    return {
+      ...base,
+      triangles: mesh.indices.length / 3,
+      bounds: { min: roundVec(b.min), max: roundVec(b.max), size: roundVec(boundsSize(b)) },
+      volume: open === 0 ? round(volume(mesh), 1) : null,
+      watertight: open === 0,
+      parts: parts.slice(0, 40),
+      ...(parts.length > 40 ? { morePartsOmitted: parts.length - 40 } : {}),
+    };
+  }
+
+  /** Per source tag: how much of the render it made. */
+  private partsOf(output: RenderOutput) {
+    const mesh = output.mesh!;
+    const areas = triangleAreas(mesh);
+    const acc = new Map<number, { triangles: number; area: number }>();
+    output.triTags!.forEach((tag, f) => {
+      const e = acc.get(tag) ?? { triangles: 0, area: 0 };
+      e.triangles++;
+      e.area += areas[f];
+      acc.set(tag, e);
+    });
+    return [...acc.entries()]
+      .sort((a, b) => b[1].area - a[1].area)
+      .map(([tag, e]) => ({ ...this.siteRef(tag, output), triangles: e.triangles, area: round(e.area, 1) }));
+  }
+
+  private siteRef(tag: number, output: RenderOutput = this.model!.output) {
+    const site: SourceTag | undefined = output.tags[tag - 1];
+    if (!site) return { tag, source: null as null | string };
+    return { tag, file: site.file, line: site.line, ...(site.endLine !== site.line ? { endLine: site.endLine } : {}), call: site.snippet, ...(site.module ? { inModule: site.module } : {}) };
+  }
+
+  compare(opts: { tolerance?: number; samples?: number; volume?: boolean } = {}) {
+    const target = this.requireTarget();
+    const model = this.requireModel();
+    if (opts.tolerance !== undefined) this.tolerance = opts.tolerance;
+    const tq = (target.query ??= new SurfaceQuery(target.mesh));
+    const mq = (model.query ??= new SurfaceQuery(model.output.mesh!));
+    const result: CompareResult = compareMeshes(
+      { target: target.mesh, model: model.output.mesh!, modelTags: model.output.triTags!, targetQuery: tq, modelQuery: mq },
+      { tolerance: this.tolerance, samples: opts.samples ?? 30_000 },
+    );
+    let vol: VolumeDifference | null = null;
+    const closed = openEdgeCount(target.mesh) === 0 && openEdgeCount(model.output.mesh!) === 0;
+    if (opts.volume !== false && closed) {
+      vol = volumeDifference(tq, mq, unionBounds([bounds(target.mesh), bounds(model.output.mesh!)]));
+    }
+    const stats = (s: CompareResult["target"]) => ({
+      rms: round(s.rms),
+      mean: round(s.mean),
+      min: round(s.min),
+      max: round(s.max),
+      p95: round(s.p95),
+      withinPct: round(s.withinPct, 1),
+      missingPct: round(s.missingPct, 1),
+      excessPct: round(s.excessPct, 1),
+    });
+    const targetVolume = closed ? volume(target.mesh) : null;
+    return {
+      tolerance: this.tolerance,
+      signConvention: "positive = model short of target (missing material), negative = model overshoots (excess)",
+      onTarget: stats(result.target),
+      onModel: stats(result.model),
+      ...(vol
+        ? {
+            volume: {
+              missing: round(vol.missing, 1),
+              excess: round(vol.excess, 1),
+              ...(targetVolume ? { differencePctOfTarget: round((100 * (vol.missing + vol.excess)) / targetVolume, 2) } : {}),
+              perAxis: vol.perAxis.map((p) => ({ axis: p.axis, missing: round(p.missing, 1), excess: round(p.excess, 1) })),
+            },
+          }
+        : { volume: null, volumeNote: closed ? "skipped" : "skipped: a mesh is not closed" }),
+      worstParts: result.tags.slice(0, 12).map((t) => ({
+        ...this.siteRef(t.tag),
+        rms: round(t.rms),
+        mean: round(t.mean),
+        worst: round(t.worst),
+        withinPct: round(t.withinPct, 1),
+        area: round(t.area, 1),
+      })),
+      hotspots: result.hotspots.map((h) => ({
+        kind: h.kind,
+        foundOn: h.side,
+        center: roundVec(h.center, 2),
+        min: roundVec(h.min, 2),
+        max: roundVec(h.max, 2),
+        area: round(h.area, 1),
+        mean: round(h.mean),
+        peak: round(h.peak),
+        peakAt: roundVec(h.peakAt, 2),
+        nearestCode: h.tags.map((t) => ({ ...this.siteRef(t.tag), share: round(t.share, 2) })),
+      })),
+    };
+  }
+
+  view(opts: {
+    view?: ViewName | Vec3;
+    model?: "source" | "plain" | "deviation" | "hidden";
+    target?: "ghost" | "solid" | "deviation" | "hidden";
+    width?: number;
+    height?: number;
+    focus?: { min: Vec3; max: Vec3 } | { center: Vec3; radius: number };
+    highlight?: number[];
+  }): { image: ToolImage; legend: unknown } {
+    const layers: Layer[] = [];
+    const legend: Record<string, unknown> = {};
+    const modelMode = opts.model ?? (this.model ? "source" : "hidden");
+    const targetMode = opts.target ?? (this.target ? (this.model ? "ghost" : "solid") : "hidden");
+    const range = this.tolerance * 5;
+    const fitList: Bounds[] = [];
+
+    if (modelMode !== "hidden") {
+      const model = this.requireModel();
+      const mesh = model.output.mesh!;
+      fitList.push(bounds(mesh));
+      if (modelMode === "deviation") {
+        const target = this.requireTarget();
+        const field = deviationField(mesh, (target.query ??= new SurfaceQuery(target.mesh)), -1, this.mapEdge(), 250_000);
+        layers.push({ positions: field.positions, indices: field.indices, vertexColors: colorsFor(field.values, this.tolerance, range), edges: true, edgeSource: mesh });
+      } else {
+        const tags = model.output.triTags!;
+        const highlight = new Set(opts.highlight ?? []);
+        const tri = new Float32Array(tags.length * 3);
+        tags.forEach((tag, f) => {
+          const c = modelMode === "source" ? tagColor(tag) : MODEL_COLOR;
+          const dim = highlight.size > 0 && !highlight.has(tag);
+          tri.set(dim ? [c[0] * 0.35 + 0.6, c[1] * 0.35 + 0.6, c[2] * 0.35 + 0.6] : c, 3 * f);
+        });
+        layers.push({ positions: mesh.positions, indices: mesh.indices, triColors: tri, edges: true });
+        if (modelMode === "source") {
+          legend.model = this.partsOf(model.output)
+            .slice(0, 24)
+            .map((p) => ({ color: rgbHex(tagColor(p.tag)), ...p }));
+        }
+      }
+    }
+    if (targetMode !== "hidden") {
+      const target = this.requireTarget();
+      fitList.push(bounds(target.mesh));
+      if (targetMode === "deviation") {
+        const model = this.requireModel();
+        const field = deviationField(target.mesh, (model.query ??= new SurfaceQuery(model.output.mesh!)), 1, this.mapEdge(), 250_000);
+        layers.push({ positions: field.positions, indices: field.indices, vertexColors: colorsFor(field.values, this.tolerance, range), edges: true, edgeSource: target.mesh });
+      } else {
+        layers.push({ positions: target.mesh.positions, indices: target.mesh.indices, color: TARGET_COLOR, ...(targetMode === "ghost" ? { opacity: 0.32 } : { edges: true }) });
+        legend.target = targetMode === "ghost" ? "orange, see-through" : "orange";
+      }
+    }
+    if (modelMode === "deviation" || targetMode === "deviation") {
+      legend.deviation = {
+        green: `within ±${this.tolerance} mm`,
+        yellowToRed: `model short of target (missing material), red at +${round(range)} mm or more`,
+        cyanToBlue: `model overshoots (excess material), blue at -${round(range)} mm or more`,
+      };
+    }
+    if (layers.length === 0) throw new WorkspaceError("Nothing to show: open a target or render a model first.");
+    let fit = unionBounds(fitList);
+    const focus = opts.focus;
+    if (focus && "center" in focus) {
+      const [x, y, z] = focus.center;
+      const r = focus.radius;
+      fit = { min: [x - r, y - r, z - r], max: [x + r, y + r, z + r] };
+    } else if (focus) {
+      fit = { min: focus.min, max: focus.max };
+    }
+    const width = clampInt(opts.width ?? 900, 64, 2000);
+    const height = clampInt(opts.height ?? 700, 64, 2000);
+    const img = renderLayers(layers, { view: opts.view ?? "iso", width, height, fit });
+    return { image: { png: encodePng(img.width, img.height, img.rgba), width, height }, legend };
+  }
+
+  section(opts: { axis?: "x" | "y" | "z"; at?: number; origin?: Vec3; normal?: Vec3; maxPoints?: number }) {
+    let frame: SectionFrame;
+    if (opts.axis) frame = axisPlane(opts.axis, opts.at ?? 0);
+    else if (opts.origin && opts.normal) frame = frameFor({ origin: opts.origin, normal: opts.normal });
+    else throw new WorkspaceError("Give either axis and at, or origin and normal.");
+    const maxPoints = opts.maxPoints ?? 120;
+    const out: Record<string, unknown> = {
+      plane: { origin: frame.origin, normal: roundVec(frame.normal), u: roundVec(frame.u), v: roundVec(frame.v) },
+      coordinates: "2D points are (u, v) in the plane: origin + u·U + v·V. Counter-clockwise loops are material outlines, clockwise ones holes.",
+    };
+    const series = [];
+    const describe = (s: Section) =>
+      s.loops.map((l) => ({
+        area: round(l.area, 2),
+        role: l.area >= 0 ? "outline" : "hole",
+        ...(l.shape.kind === "polygon"
+          ? { kind: "polygon", points: l.shape.points.length <= maxPoints ? l.shape.points : thin(l.shape.points, maxPoints), pointCount: l.shape.points.length }
+          : l.shape),
+        ...(l.closed ? {} : { open: true }),
+      }));
+    if (this.target) {
+      const s = sectionMesh(this.target.mesh, frame, { simplify: 0.005 });
+      out.target = describe(s);
+      out.targetAsScad = sectionToScad(s);
+      series.push({ loops: s.loops.map((l) => l.points), color: TARGET_COLOR, width: 6 });
+    }
+    if (this.model) {
+      const s = sectionMesh(this.model.output.mesh!, frame, { simplify: 0.005 });
+      out.model = describe(s);
+      out.modelAsScad = sectionToScad(s);
+      series.push({ loops: s.loops.map((l) => l.points), color: [0.2, 0.36, 0.78] as [number, number, number], width: 2 });
+    }
+    if (series.length === 0) throw new WorkspaceError("Nothing to cut: open a target or render a model first.");
+    const plot = plotLoops(series, 800, 640);
+    out.picture = { target: "orange (thick)", model: "blue (thin)", gridStepMm: plot.grid, axesDrawnDarker: "u = 0 and v = 0" };
+    return { result: out, image: { png: encodePng(plot.width, plot.height, plot.rgba), width: plot.width, height: plot.height } };
+  }
+
+  /** Source → geometry (a line) or geometry → source (a point). */
+  trace(opts: { file?: string; line?: number; point?: Vec3 }) {
+    const model = this.requireModel();
+    const output = model.output;
+    const trace = output.trace;
+    if (!trace) throw new WorkspaceError(output.traceNote ?? "The last render was not traced.");
+    if (opts.point) {
+      const hit = (model.query ??= new SurfaceQuery(output.mesh!)).closest(...opts.point);
+      if (!hit) throw new WorkspaceError("The model is empty.");
+      const tag = output.triTags![hit.tri];
+      return { distance: round(hit.distance), closestPoint: roundVec(hit.point), ...(tag ? this.siteRef(tag) : { source: "untraced" }) };
+    }
+    if (opts.line === undefined) throw new WorkspaceError("Give a line (and file) or a point.");
+    const file = opts.file ?? model.project.main;
+    const src = model.project.files[file];
+    if (src === undefined) throw new WorkspaceError(`No file ${file} in the last render.`);
+    const lineStart = src.split("\n").slice(0, opts.line - 1).reduce((s, l) => s + l.length + 1, 0);
+    const tags = trace.tagsOnLine(file, opts.line, lineStart);
+    const mesh = output.mesh!;
+    const areas = triangleAreas(mesh);
+    return {
+      file,
+      line: opts.line,
+      produces: tags.map((tag) => {
+        let triangles = 0, area = 0;
+        const min: Vec3 = [Infinity, Infinity, Infinity];
+        const max: Vec3 = [-Infinity, -Infinity, -Infinity];
+        output.triTags!.forEach((t, f) => {
+          if (t !== tag) return;
+          triangles++;
+          area += areas[f];
+          for (let k = 0; k < 3; k++) {
+            const v = mesh.indices[3 * f + k];
+            for (let d = 0; d < 3; d++) {
+              min[d] = Math.min(min[d], mesh.positions[3 * v + d]);
+              max[d] = Math.max(max[d], mesh.positions[3 * v + d]);
+            }
+          }
+        });
+        return { ...this.siteRef(tag), triangles, area: round(area, 1), ...(triangles ? { bounds: { min: roundVec(min), max: roundVec(max) } } : { note: "makes no surface in the result (cut away, or hidden by %/*)" }) };
+      }),
+    };
+  }
+
+  /** Map resolution for colour maps: about 1/150 of the part, never finer than the tolerance needs. */
+  private mapEdge(): number {
+    const list: Bounds[] = [];
+    if (this.target) list.push(bounds(this.target.mesh));
+    if (this.model?.output.mesh) list.push(bounds(this.model.output.mesh));
+    const s = boundsSize(unionBounds(list));
+    return Math.max(Math.hypot(...s) / 150, this.tolerance / 2);
+  }
+
+  private requireTarget(): TargetState {
+    if (!this.target) throw new WorkspaceError("No target mesh is open.");
+    return this.target;
+  }
+
+  private requireModel(): ModelState {
+    if (!this.model?.output.mesh) throw new WorkspaceError("Nothing rendered yet (or the last render failed).");
+    return this.model;
+  }
+}
+
+function colorsFor(values: Float32Array, tol: number, range: number): Float32Array {
+  const out = new Float32Array(values.length * 3);
+  for (let i = 0; i < values.length; i++) out.set(deviationColor(values[i], tol, range), 3 * i);
+  return out;
+}
+
+function thin<T>(points: T[], max: number): T[] {
+  const step = points.length / max;
+  return Array.from({ length: max }, (_, i) => points[Math.floor(i * step)]);
+}
+
+function clampInt(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, Math.round(v)));
+}
+
+function translationMatrix([x, y, z]: Vec3): number[] {
+  return [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1];
+}
+
+function scaleMatrix(s: number): number[] {
+  return [s, 0, 0, 0, 0, s, 0, 0, 0, 0, s, 0, 0, 0, 0, 1];
+}
+
+/** OpenSCAD's rotate([x, y, z]): about X, then Y, then Z (R = Rz·Ry·Rx), degrees. */
+export function rotationMatrix([ax, ay, az]: Vec3): number[] {
+  const [cx, sx] = [Math.cos((ax * Math.PI) / 180), Math.sin((ax * Math.PI) / 180)];
+  const [cy, sy] = [Math.cos((ay * Math.PI) / 180), Math.sin((ay * Math.PI) / 180)];
+  const [cz, sz] = [Math.cos((az * Math.PI) / 180), Math.sin((az * Math.PI) / 180)];
+  // Row-major R = Rz·Ry·Rx, then stored column-major.
+  const r = [
+    [cz * cy, cz * sy * sx - sz * cx, cz * sy * cx + sz * sx],
+    [sz * cy, sz * sy * sx + cz * cx, sz * sy * cx - cz * sx],
+    [-sy, cy * sx, cy * cx],
+  ];
+  return [r[0][0], r[1][0], r[2][0], 0, r[0][1], r[1][1], r[2][1], 0, r[0][2], r[1][2], r[2][2], 0, 0, 0, 0, 1];
+}

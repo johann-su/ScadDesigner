@@ -1,0 +1,293 @@
+// The MCP tools: the headless Workspace plus file access. Arguments are checked here by hand (the schemas are deliberately loose so clients don't drop them); a bad argument is a ToolError the model can read and correct.
+
+import { readFile, writeFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import { loadMesh } from "@/core/mesh/load";
+import { writeBinaryStl } from "@/core/mesh/stl";
+import { customizerParams, type ParamValue } from "@/engine/pipeline";
+import type { Engine } from "@/engine/types";
+import { Workspace, WorkspaceError, type TargetTransform } from "@/workspace/workspace";
+import { loadProjectFromDisk } from "@/node/project-files";
+import { ToolError, type ToolContent, type ToolDefinition } from "./protocol";
+import type { Vec3 } from "@/core/analysis/section";
+
+export const INSTRUCTIONS = `ScadDesigner recreates a target mesh as OpenSCAD code and measures how close the code gets.
+
+Workflow:
+1. open_target — the mesh to recreate (STL, 3MF or OBJ). place: "bed" stands it on Z=0 centred on X/Y, which usually gives round coordinates to model against.
+2. Measure the target: view (pictures from any side), section (outlines at a plane, with circles and rectangles recognised and dimensioned in mm).
+3. Write the .scad file with your own file tools, in the target's frame.
+4. render {path} — OpenSCAD errors and warnings with their lines, and "parts": which source line made how much of the surface.
+5. compare — how far the model is from the target: statistics both ways, the worst parts by source line, hotspots of missing or excess material with the code nearest to each, and the volume difference.
+6. view {model: "deviation"} / {target: "deviation"} shows where; trace {line} or trace {point} connects code and geometry.
+Repeat 3–6 until compare says the model is within tolerance where it matters.
+
+Units are millimetres. Deviation sign: positive = the model is short of the target (add material there), negative = the model overshoots (remove material).`;
+
+export function createTools(engine: Engine, ws = new Workspace(engine)): ToolDefinition[] {
+  let lastPath: string | null = null;
+
+  const json = (value: unknown): ToolContent => ({ type: "text", text: JSON.stringify(value, null, 1) });
+  const image = (png: Uint8Array): ToolContent => ({ type: "image", data: Buffer.from(png).toString("base64"), mimeType: "image/png" });
+  const guard = async (fn: () => Promise<ToolContent[]> | ToolContent[]): Promise<ToolContent[]> => {
+    try {
+      return await fn();
+    } catch (err) {
+      if (err instanceof WorkspaceError) throw new ToolError(err.message);
+      throw err;
+    }
+  };
+
+  return [
+    {
+      name: "status",
+      title: "Workspace status",
+      description: "The OpenSCAD engine in use, the open target and the last render.",
+      inputSchema: obj({}),
+      annotations: { readOnlyHint: true },
+      run: () =>
+        guard(async () => [
+          json({
+            engine: engine.info ? await engine.info() : { name: engine.name },
+            tolerance: ws.tolerance,
+            target: ws.target ? ws.targetInfo() : null,
+            lastRender: ws.model ? { main: lastPath, ...ws.renderSummary(ws.model.output), parts: undefined } : null,
+          }),
+        ]),
+    },
+    {
+      name: "open_target",
+      title: "Open the target mesh",
+      description:
+        'Open the mesh to recreate (STL, 3MF or OBJ, millimetres). Optional transform, applied in this order: scale, rotate (degrees about X then Y then Z, like OpenSCAD rotate([x,y,z])), translate, then place ("bed": centred on X/Y standing on Z=0; "origin": centred). Returns its size, volume and whether it is closed.',
+      inputSchema: obj({
+        path: str("Absolute path to the mesh file."),
+        rotate: vec3("Degrees about X, Y, Z."),
+        translate: vec3("mm."),
+        scale: { type: "number", description: "Uniform scale factor, e.g. 25.4 for a mesh in inches." },
+        place: { type: "string", enum: ["none", "bed", "origin"] },
+      }, ["path"]),
+      run: (args) =>
+        guard(async () => {
+          const path = resolve(reqString(args, "path"));
+          const bytes = new Uint8Array(await readFile(path).catch(() => {
+            throw new ToolError(`Cannot read ${path}`);
+          }));
+          let mesh;
+          try {
+            mesh = loadMesh(path, bytes);
+          } catch (err) {
+            throw new ToolError((err as Error).message);
+          }
+          const transform: TargetTransform = {
+            rotate: optVec3(args, "rotate"),
+            translate: optVec3(args, "translate"),
+            scale: optNumber(args, "scale"),
+            place: optEnum(args, "place", ["none", "bed", "origin"]),
+          };
+          return [json(ws.setTarget(path, mesh, transform))];
+        }),
+    },
+    {
+      name: "render",
+      title: "Render the OpenSCAD model",
+      description:
+        "Render a .scad file (and the local files it includes/uses) with OpenSCAD, tagging every triangle with the source call that made it. Without a path, renders the last file again (after you edited it). source renders inline code instead of a file. parameters sets customizer values. Returns diagnostics with lines, echo output, size, and parts: surface area per source line.",
+      inputSchema: obj({
+        path: str("Absolute path to the main .scad file."),
+        source: str("OpenSCAD code to render instead of a file."),
+        parameters: { type: "object", description: "Customizer values by variable name.", additionalProperties: true },
+      }),
+      run: (args) =>
+        guard(async () => {
+          const source = optString(args, "source");
+          let project;
+          if (source !== undefined) {
+            project = { files: { "main.scad": source }, main: "main.scad" };
+            lastPath = null;
+          } else {
+            const path = optString(args, "path") ?? lastPath;
+            if (!path) throw new ToolError("Give the path of the .scad file to render.");
+            lastPath = resolve(path);
+            project = await loadProjectFromDisk(lastPath).catch((err: Error) => {
+              throw new ToolError(err.message);
+            });
+          }
+          const parameters = args.parameters as Record<string, ParamValue> | undefined;
+          if (parameters !== undefined && (typeof parameters !== "object" || Array.isArray(parameters))) throw new ToolError("parameters must be an object");
+          const summary = await ws.render(project, parameters);
+          return [json(summary)];
+        }),
+    },
+    {
+      name: "compare",
+      title: "Compare model and target",
+      description:
+        "Measure the last render against the target. Returns deviation statistics on both surfaces (onTarget: does the model reach everywhere the target is; onModel: is every modelled surface on the target), the volume missing and in excess, worstParts (per source line, worst first) and hotspots (connected regions past the tolerance, with the code nearest to each). Sign: positive = model short of the target, negative = model overshoots.",
+      inputSchema: obj({
+        tolerance: { type: "number", description: "± mm counted as a match (default 0.1, kept for later calls)." },
+        samples: { type: "integer", description: "Points per surface (default 30000)." },
+        volume: { type: "boolean", description: "Also compute the volume difference (default true)." },
+      }),
+      annotations: { readOnlyHint: true },
+      run: (args) =>
+        guard(() => [
+          json(ws.compare({ tolerance: optNumber(args, "tolerance"), samples: optNumber(args, "samples"), volume: args.volume === undefined ? undefined : Boolean(args.volume) })),
+        ]),
+    },
+    {
+      name: "view",
+      title: "Picture of the model and target",
+      description:
+        'A picture (PNG). model: "source" (each source call its own colour, legend maps colours to lines), "plain", "deviation" (colour map on the model surface), "hidden". target: "ghost" (see-through orange), "solid", "deviation" (colour map on the target), "hidden". view: iso, top, bottom, front, back, left, right, or a direction [x,y,z] pointing from the part to the eye. focus zooms to a region, e.g. a hotspot\'s min/max. highlight_lines dims everything except what those lines of the main file make.',
+      inputSchema: obj({
+        view: { description: "Named view or [x,y,z] direction towards the eye." },
+        model: { type: "string", enum: ["source", "plain", "deviation", "hidden"] },
+        target: { type: "string", enum: ["ghost", "solid", "deviation", "hidden"] },
+        focus: { type: "object", description: "{min:[x,y,z], max:[x,y,z]} or {center:[x,y,z], radius}." },
+        highlight_lines: { type: "array", items: { type: "integer" } },
+        width: { type: "integer" },
+        height: { type: "integer" },
+      }),
+      annotations: { readOnlyHint: true },
+      run: (args) =>
+        guard(() => {
+          const view = args.view;
+          if (view !== undefined && !(typeof view === "string" || isVec3(view))) throw new ToolError("view must be a name or [x,y,z]");
+          let highlight: number[] | undefined;
+          if (Array.isArray(args.highlight_lines) && ws.model?.output.trace) {
+            const project = ws.model.project;
+            const src = project.files[project.main];
+            const lines = src.split("\n");
+            highlight = (args.highlight_lines as number[]).flatMap((line) => {
+              const start = lines.slice(0, line - 1).reduce((s, l) => s + l.length + 1, 0);
+              return ws.model!.output.trace!.tagsOnLine(project.main, line, start);
+            });
+          }
+          const { image: img, legend } = ws.view({
+            view: view as never,
+            model: optEnum(args, "model", ["source", "plain", "deviation", "hidden"]),
+            target: optEnum(args, "target", ["ghost", "solid", "deviation", "hidden"]),
+            focus: args.focus as never,
+            highlight,
+            width: optNumber(args, "width"),
+            height: optNumber(args, "height"),
+          });
+          return [image(img.png), json({ legend })];
+        }),
+    },
+    {
+      name: "section",
+      title: "Cut a section",
+      description:
+        'Cut the target and the model with a plane: axis "x"|"y"|"z" at a coordinate, or any plane by origin and normal. Returns each loop as a circle (center, r), rectangle (min, max) or polygon (points) in the plane\'s 2D coordinates — ready for circle(), square() and polygon() — and a picture (target orange, model blue, mm grid).',
+      inputSchema: obj({
+        axis: { type: "string", enum: ["x", "y", "z"] },
+        at: { type: "number", description: "Coordinate along the axis, mm." },
+        origin: vec3("A point on the plane."),
+        normal: vec3("The plane's normal."),
+        max_points: { type: "integer", description: "Cap on points per polygon (default 120)." },
+      }),
+      annotations: { readOnlyHint: true },
+      run: (args) =>
+        guard(() => {
+          const { result, image: img } = ws.section({
+            axis: optEnum(args, "axis", ["x", "y", "z"]),
+            at: optNumber(args, "at"),
+            origin: optVec3(args, "origin"),
+            normal: optVec3(args, "normal"),
+            maxPoints: optNumber(args, "max_points"),
+          });
+          return [image(img.png), json(result)];
+        }),
+    },
+    {
+      name: "trace",
+      title: "Connect code and geometry",
+      description:
+        "line (+ file, default the main file): what that line of code makes in the last render — triangles, area, bounds; a module call or a transform covers everything under it. point [x,y,z]: which source line made the model surface nearest that point.",
+      inputSchema: obj({ line: { type: "integer" }, file: str("Project-relative file, default the main file."), point: vec3("A point in model space.") }),
+      annotations: { readOnlyHint: true },
+      run: (args) => guard(() => [json(ws.trace({ line: optNumber(args, "line"), file: optString(args, "file"), point: optVec3(args, "point") }))]),
+    },
+    {
+      name: "params",
+      title: "Customizer parameters",
+      description: "The customizer parameters of a .scad file as OpenSCAD reads them (name, type, initial value, range or options, group).",
+      inputSchema: obj({ path: str("Absolute path; default the last rendered file.") }),
+      annotations: { readOnlyHint: true },
+      run: (args) =>
+        guard(async () => {
+          const path = optString(args, "path") ?? lastPath;
+          if (!path) throw new ToolError("Give the path of the .scad file.");
+          const project = await loadProjectFromDisk(resolve(path)).catch((err: Error) => {
+            throw new ToolError(err.message);
+          });
+          return [json(await customizerParams(engine, project))];
+        }),
+    },
+    {
+      name: "export_model",
+      title: "Export the render",
+      description: "Write the last render as a binary STL.",
+      inputSchema: obj({ path: str("Absolute output path (.stl).") }, ["path"]),
+      run: (args) =>
+        guard(async () => {
+          if (!ws.model?.output.mesh) throw new ToolError("Nothing rendered yet.");
+          const path = resolve(reqString(args, "path"));
+          await writeFile(path, writeBinaryStl(ws.model.output.mesh));
+          return [json({ written: path, triangles: ws.model.output.mesh.indices.length / 3 })];
+        }),
+    },
+  ];
+}
+
+function obj(properties: Record<string, unknown>, required: string[] = []) {
+  return { type: "object", properties, ...(required.length ? { required } : {}), additionalProperties: false };
+}
+
+function str(description: string) {
+  return { type: "string", description };
+}
+
+function vec3(description: string) {
+  return { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3, description };
+}
+
+function isVec3(v: unknown): v is Vec3 {
+  return Array.isArray(v) && v.length === 3 && v.every((x) => typeof x === "number" && Number.isFinite(x));
+}
+
+function reqString(args: Record<string, unknown>, key: string): string {
+  const v = args[key];
+  if (typeof v !== "string" || v.length === 0) throw new ToolError(`${key} is required and must be a string`);
+  return v;
+}
+
+function optString(args: Record<string, unknown>, key: string): string | undefined {
+  const v = args[key];
+  if (v === undefined) return undefined;
+  if (typeof v !== "string") throw new ToolError(`${key} must be a string`);
+  return v;
+}
+
+function optNumber(args: Record<string, unknown>, key: string): number | undefined {
+  const v = args[key];
+  if (v === undefined) return undefined;
+  if (typeof v !== "number" || !Number.isFinite(v)) throw new ToolError(`${key} must be a number`);
+  return v;
+}
+
+function optVec3(args: Record<string, unknown>, key: string): Vec3 | undefined {
+  const v = args[key];
+  if (v === undefined) return undefined;
+  if (!isVec3(v)) throw new ToolError(`${key} must be [x, y, z]`);
+  return v;
+}
+
+function optEnum<T extends string>(args: Record<string, unknown>, key: string, values: readonly T[]): T | undefined {
+  const v = args[key];
+  if (v === undefined) return undefined;
+  if (typeof v !== "string" || !values.includes(v as T)) throw new ToolError(`${key} must be one of ${values.join(", ")}`);
+  return v as T;
+}
