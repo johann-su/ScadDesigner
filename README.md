@@ -37,15 +37,26 @@ Tracing needs OpenSCAD's **Manifold** backend (the default in 2025+ builds): it 
 - **Parameters** — the customizer parameters of your file, as OpenSCAD itself reads them.
 - **Open…** keeps the file linked where the browser allows it (Chrome, Edge): **Save** writes back, and edits made on disk — by you in another editor or by an agent — load and render here automatically.
 
+## Deploying
+
+ScadDesigner is a static site, so a deployment is one container serving the build. The Docker build fetches the WebAssembly OpenSCAD engine and BOSL2, so the image needs nothing else:
+
+```sh
+docker build -t scad-designer .
+docker run -d --name scad-designer -p 8080:80 --restart unless-stopped scad-designer
+```
+
+It is then at `http://<host>:8080/`. Members' browsers must be able to reach it, so a host on your local network is fine. Serve it at the root of its own host name or port (behind a reverse proxy, for example `https://scad.example.com/`): the build expects to sit at `/`, so a sub-path such as `/scad/` doesn't work yet. To connect it to a print-vault catalog, see the next section.
+
 ## Saving to a catalog
 
-ScadDesigner can be installed as an app in a [print-vault](https://github.com/johann-su/3dp_proj_mgmt) catalog, so designs are saved there instead of to disk. print-vault includes it: an admin goes to **Settings → Apps → Install an app**, chooses **Review** next to ScadDesigner, enters the address their copy is served from (a public one, or one on the local network such as `http://192.168.1.20:8080/`; only members' browsers need to reach it), and approves what it asks for:
+ScadDesigner can be installed as an app in a [print-vault](https://github.com/johann-su/3dp_proj_mgmt) catalog, so designs are saved there instead of to disk. It is one of print-vault's verified apps: an admin goes to **Settings → Apps → Add app → Verified**, chooses **Install** next to ScadDesigner, enters the address their copy is served from (a public one, or one on the local network such as `http://192.168.1.20:8080/`; only members' browsers need to reach it), and approves what it asks for:
 
 - **Opens files** (required): `.scad` sources and `.3mf` meshes members open in it.
 - **Creates models** (required): what you design from the Apps page becomes a model.
 - **Saves versions** (optional): new versions of catalog files you opened, and source added next to a scan. Declined, ScadDesigner can still open them but saves only as new models.
 
-The same manifest is published by each copy (`public/print-vault-app.json`, relative URLs), so a catalog that doesn't include ScadDesigner can install it as a third-party app by pasting the copy's address; print-vault keeps its own reviewed copy in `src/lib/apps/first-party/scad-designer.json`. Without manifests, register it by hand:
+The manifest is `public/print-vault-app.json`, with relative URLs. print-vault reads it from this repository's `main` branch and resolves it at the admin's address. A change pushed to `main` reaches catalogs as an update for their admins to approve, so keep `main` deployable. Each copy also serves the file itself, so a catalog can install a particular build (a development one whose URLs changed, say) by pasting that copy's address as a third-party app. Its `version` follows `package.json` (a test checks), so bump both when releasing. Without manifests, register it by hand:
 
 | Field | Value |
 |---|---|

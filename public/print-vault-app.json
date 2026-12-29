@@ -2,9 +2,26 @@
   "manifestVersion": 1,
   "name": "ScadDesigner",
   "description": "Design parametric parts in OpenSCAD in the browser, from scratch or next to a scan you want to recreate. Started from the Apps page, your first save creates a model.",
+  "version": "0.1.0",
+  "license": "MIT",
+  "source": "https://github.com/johann-su/ScadDesigner",
+  "docs": "https://github.com/johann-su/ScadDesigner#readme",
+  "deploy": "https://github.com/johann-su/ScadDesigner#deploying",
+  "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHJlY3Qgd2lkdGg9IjI0IiBoZWlnaHQ9IjI0IiByeD0iNSIgZmlsbD0iIzJjNTRjOCIvPjxwYXRoIGQ9Ik01IDE4aDE0TTUgMThWOWw1LTMuNVYxOE0xMCAxOHYtN2g5djciIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZiIgc3Ryb2tlLXdpZHRoPSIxLjYiIHN0cm9rZS1saW5lam9pbj0icm91bmQiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjxjaXJjbGUgY3g9IjE0LjUiIGN5PSIxNC41IiByPSIxLjQiIGZpbGw9IiNmZmYiLz48L3N2Zz4=",
   "contract": 1,
   "start": { "url": "./#save={returnUrl}" },
-  "open": { "url": "./#open={fileUrl}&save={returnUrl}", "extensions": [".scad", ".3mf"] },
-  "permissions": ["open-files", "create-models"],
-  "optionalPermissions": ["save-versions"]
+  "open": {
+    "url": "./#open={fileUrl}&save={returnUrl}",
+    "extensions": [
+      ".scad",
+      ".3mf"
+    ]
+  },
+  "permissions": [
+    "open-files",
+    "create-models"
+  ],
+  "optionalPermissions": [
+    "save-versions"
+  ]
 }

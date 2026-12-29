@@ -36,3 +36,9 @@ test("it asks for what it needs to start and open, and leaves changing existing 
   assert.deepEqual(manifest.permissions, ["open-files", "create-models"]);
   assert.deepEqual(manifest.optionalPermissions, ["save-versions"]);
 });
+
+// Catalog admins see the manifest's version on the app's page and in "From version 0.1.0 to 0.2.0", so a release bumps it together with package.json.
+test("the manifest states the same version as package.json", () => {
+  const pkg = JSON.parse(readFileSync(new URL("../../../package.json", import.meta.url), "utf8"));
+  assert.equal(manifest.version, pkg.version);
+});

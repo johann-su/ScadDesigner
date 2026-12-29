@@ -14,7 +14,7 @@ A Vite + React + three.js app with a pure TypeScript core, a Node side (native O
 | `src/workspace/` | The agent-facing workspace (target, render, compare, view, section, trace) as JSON + PNG | yes (engine injected) |
 | `src/node/` | Native OpenSCAD engine, project loading from disk, render service, MCP server | no |
 | `src/core/catalog/` | Catalog launch links (`#open`/`#save`), the save-back client (print-vault's apps contract, version 1), which kind of save to offer | yes (fetch injected) |
-| `public/print-vault-app.json` | The manifest a catalog installs ScadDesigner from: relative URLs, permissions. `manifest.test.ts` checks it hands over the links `readLaunch` reads. print-vault ships a reviewed copy (`src/lib/apps/first-party/scad-designer.json`): change both together | — |
+| `public/print-vault-app.json` | The manifest a catalog installs ScadDesigner from: relative URLs, permissions. `manifest.test.ts` checks it hands over the links `readLaunch` reads. print-vault lists ScadDesigner as verified (`src/lib/apps/verified/index.ts`) and reads this file from `main`, so a push to `main` reaches catalogs as an update for their admins to approve. Its `version` must match `package.json` | — |
 | `src/app/` | React UI, store (zustand), scene controller (three.js), analysis worker; `catalog.ts` wires the catalog connection | no |
 
 Keep new logic in `src/core` (or `src/workspace`) with tests, and keep `src/app`/`src/node` as wiring. The browser and the MCP tools must keep producing the same numbers: both go through `renderProject` and `compareMeshes`.
