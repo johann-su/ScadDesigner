@@ -39,7 +39,13 @@ Tracing needs OpenSCAD's **Manifold** backend (the default in 2025+ builds): it 
 
 ## Saving to a catalog
 
-ScadDesigner can be registered as an app in a [print-vault](https://github.com/johann-su/3dp_proj_mgmt) catalog, so designs are saved there instead of to disk. An admin adds it under **Settings → Apps** with:
+ScadDesigner can be installed as an app in a [print-vault](https://github.com/johann-su/3dp_proj_mgmt) catalog, so designs are saved there instead of to disk. It publishes a manifest (`public/print-vault-app.json`), so an admin goes to **Settings → Apps → Install an app**, pastes the address ScadDesigner is served from (`https://scad.example.com`, or `http://localhost:5173` in development) and approves what it asks for:
+
+- **Opens files** (required): `.scad` sources and `.3mf` meshes members open in it.
+- **Creates models** (required): what you design from the Apps page becomes a model.
+- **Saves versions** (optional): new versions of catalog files you opened, and source added next to a scan. Declined, ScadDesigner can still open them but saves only as new models.
+
+The manifest's URLs are relative, so a self-hosted copy describes itself at whatever address it runs. A catalog that can't read manifests can register it by hand instead:
 
 | Field | Value |
 |---|---|
@@ -47,10 +53,10 @@ ScadDesigner can be registered as an app in a [print-vault](https://github.com/j
 | Open-a-file URL | `https://<your ScadDesigner>/#open={fileUrl}&save={returnUrl}` |
 | Opens | `.scad, .3mf` |
 
-The address must match the deployment exactly (scheme, host and port), because the catalog lets only that origin read files and save. For local development that is `http://localhost:5173`.
+Either way the address must match the deployment exactly (scheme, host and port), because the catalog lets only that origin read files and save.
 
 - **Started from the catalog's Apps page:** your first **Save to catalog** asks for a title and creates a model. Later saves (the button, or Ctrl/Cmd+S) add versions to it. The top bar links to the model.
-- **Opened from a `.scad` file:** the source loads into the editor, and saving makes a new version of that file. **Save as…** puts it in a separate model instead.
+- **Opened from a `.scad` file:** the source loads into the editor, and saving makes a new version of that file (with **Saves versions**). **Save as…** puts it in a separate model instead.
 - **Opened from a mesh** (a scan as a `.3mf`): it loads as the target, and the first save asks whether to add your source to that model or to start a new one. The mesh is never overwritten.
 
 While a catalog is connected, **Save** in the file controls still writes to your computer. The connection lasts as long as the catalog's save link, 12 hours, and survives reloads of the tab. The links are taken out of the address bar when the page loads, because the save link is a credential. The client follows version 1 of print-vault's save-back contract (`src/core/catalog/`).

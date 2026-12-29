@@ -41,3 +41,9 @@ test("a new model's file is named after its title", () => {
   assert.equal(filenameForTitle("Cable clip (v2)", "main.scad"), "cable-clip-v2.scad");
   assert.equal(filenameForTitle("  ", "main.scad"), "main.scad");
 });
+
+// Without save-versions the catalog accepts only new models from a launch on an existing model; the workspace offers just that.
+test("if the catalog only allows new models, that is the only choice", () => {
+  const s = { ...base, model: { id: "m", title: "Clip" }, file: { id: "f", filename: "clip.scad" }, modes: ["new" as const] };
+  assert.deepEqual(saveChoices(s), ["new"]);
+});
