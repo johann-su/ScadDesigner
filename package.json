@@ -1,6 +1,7 @@
 {
   "name": "scad-designer",
   "version": "0.1.0",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "description": "In-browser OpenSCAD workspace for recreating meshes: render, compare against a target mesh, and trace faces back to the code that made them.",

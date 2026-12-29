@@ -113,4 +113,11 @@ npm run build
 
 ## Licences
 
-No licence has been chosen for this code yet. OpenSCAD (GPL-2.0-or-later) is not part of it: the WebAssembly build is downloaded by `npm run fetch:openscad`, served as a separate file and run as a separate program, and the native one is whatever is installed. BOSL2 is BSD-2-Clause. Fonts are Overpass and Overpass Mono (SIL OFL 1.1).
+ScadDesigner is released under the [MIT License](LICENSE).
+
+It uses software under other licences that is not part of this code:
+
+- **OpenSCAD** (GPL-2.0-or-later). The WebAssembly build is downloaded by `npm run fetch:openscad` (or during the Docker build), served as a separate file, and run as a separate program in a worker with command-line arguments and files. The native one is whatever is installed. It is not in this repository. If you distribute a build that includes it (a public deployment, a Docker image), OpenSCAD's licence applies to that file: point to its source for the pinned snapshot (`scripts/fetch-openscad.mjs`).
+- **BOSL2** (BSD-2-Clause), fetched the same way; its LICENSE is kept inside the bundled library archive.
+- **Fonts**: Overpass and Overpass Mono (SIL OFL 1.1).
+- **npm dependencies**: MIT (see `package-lock.json`). A production build bundles them, so a deployment should ship their notices too.
