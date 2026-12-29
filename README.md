@@ -39,13 +39,13 @@ Tracing needs OpenSCAD's **Manifold** backend (the default in 2025+ builds): it 
 
 ## Saving to a catalog
 
-ScadDesigner can be installed as an app in a [print-vault](https://github.com/johann-su/3dp_proj_mgmt) catalog, so designs are saved there instead of to disk. It publishes a manifest (`public/print-vault-app.json`), so an admin goes to **Settings → Apps → Install an app**, pastes the address ScadDesigner is served from (`https://scad.example.com`, or `http://localhost:5173` in development) and approves what it asks for:
+ScadDesigner can be installed as an app in a [print-vault](https://github.com/johann-su/3dp_proj_mgmt) catalog, so designs are saved there instead of to disk. print-vault includes it: an admin goes to **Settings → Apps → Install an app**, chooses **Review** next to ScadDesigner, enters the address their copy is served from (a public one, or one on the local network such as `http://192.168.1.20:8080/`; only members' browsers need to reach it), and approves what it asks for:
 
 - **Opens files** (required): `.scad` sources and `.3mf` meshes members open in it.
 - **Creates models** (required): what you design from the Apps page becomes a model.
 - **Saves versions** (optional): new versions of catalog files you opened, and source added next to a scan. Declined, ScadDesigner can still open them but saves only as new models.
 
-The manifest's URLs are relative, so a self-hosted copy describes itself at whatever address it runs. A catalog that can't read manifests can register it by hand instead:
+The same manifest is published by each copy (`public/print-vault-app.json`, relative URLs), so a catalog that doesn't include ScadDesigner can install it as a third-party app by pasting the copy's address; print-vault keeps its own reviewed copy in `src/lib/apps/first-party/scad-designer.json`. Without manifests, register it by hand:
 
 | Field | Value |
 |---|---|
