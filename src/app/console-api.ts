@@ -21,6 +21,10 @@ function summary() {
         }
       : null,
     target: s.target ? { name: s.target.name, ...s.target.info } : null,
+    // Where "Save to catalog" goes, if a catalog launched this tab. The save link itself stays out: it is a credential.
+    catalog: s.catalog
+      ? { status: s.catalog.status, message: s.catalog.message, model: s.catalog.session?.model ?? null, file: s.catalog.session?.file ?? null, modes: s.catalog.session?.modes ?? [] }
+      : null,
     selected: s.selected.map((tag) => ({ tag, line: r?.tags[tag - 1]?.line, call: r?.tags[tag - 1]?.snippet })),
     fit: c
       ? {

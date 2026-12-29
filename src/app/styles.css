@@ -947,3 +947,81 @@ kbd {
     transition: none !important;
   }
 }
+
+/* --- Catalog connection (opened from print-vault's apps) --- */
+
+.catalog {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.catalog-chip {
+  font-size: 12px;
+  color: var(--pencil);
+  max-width: 42ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.catalog-chip a {
+  color: var(--layout-blue);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.catalog-chip a:hover {
+  text-decoration: underline;
+}
+
+.catalog-chip.is-error {
+  color: var(--error);
+}
+
+.catalog-saved {
+  color: var(--pencil);
+}
+
+.catalog-dialog {
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius-panel);
+  background: var(--sheet-raised);
+  color: var(--ink);
+  padding: 18px 20px;
+  width: min(440px, calc(100vw - 32px));
+}
+
+.catalog-dialog::backdrop {
+  background: rgb(0 0 0 / 0.35);
+}
+
+.catalog-dialog h2 {
+  margin: 0 0 12px;
+  font-size: 15px;
+}
+
+.catalog-field {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 14px;
+  font-size: 12px;
+  color: var(--pencil);
+}
+
+.catalog-field input {
+  font: inherit;
+  font-size: 14px;
+  color: var(--ink);
+  background: var(--sheet);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius-control);
+  padding: 6px 8px;
+}
+
+.catalog-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}

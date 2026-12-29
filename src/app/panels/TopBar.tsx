@@ -1,5 +1,6 @@
 import { useApp, type EngineKind } from "../store";
 import { canLinkFiles, openScad, openTargetFile, renderNow, saveScad, setEngine, unlink } from "../actions";
+import { CatalogControls } from "./CatalogControls";
 
 export function TopBar() {
   const main = useApp((s) => s.main);
@@ -9,6 +10,7 @@ export function TopBar() {
   const engines = useApp((s) => s.engines);
   const rendering = useApp((s) => s.rendering);
   const autoRender = useApp((s) => s.autoRender);
+  const catalogConnected = useApp((s) => !!s.catalog?.session);
 
   const engineOptions: { value: EngineKind; label: string; version: string | null }[] = [
     { value: "wasm", label: "In the browser", version: engines.wasm },
@@ -38,7 +40,7 @@ export function TopBar() {
         <button className="button is-quiet" onClick={() => void openScad()} title={canLinkFiles ? "Open a .scad file and follow its changes on disk" : "Open a .scad file"}>
           Open…
         </button>
-        <button className="button is-quiet" onClick={() => void saveScad()} title="Save (Ctrl/Cmd+S)">
+        <button className="button is-quiet" onClick={() => void saveScad()} title={catalogConnected ? "Save to a file on this computer" : "Save (Ctrl/Cmd+S)"}>
           Save
         </button>
         <button
@@ -54,6 +56,8 @@ export function TopBar() {
           Open target…
         </button>
       </div>
+
+      <CatalogControls />
 
       <div className="render-controls">
         <label className="engine-select">

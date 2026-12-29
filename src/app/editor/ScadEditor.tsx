@@ -8,7 +8,8 @@ import { indentWithTab } from "@codemirror/commands";
 import { setDiagnostics, type Diagnostic as CmDiagnostic } from "@codemirror/lint";
 import { scadHighlight, scadLanguage } from "./scad-language";
 import { useApp } from "../store";
-import { editFile, renderNow, saveScad, selectTags, setCursorTags } from "../actions";
+import { editFile, renderNow, selectTags, setCursorTags } from "../actions";
+import { saveShortcut } from "../catalog";
 import { rgbHex, tagColor } from "@/core/colormap";
 
 class PartMarker extends GutterMarker {
@@ -87,7 +88,7 @@ export function ScadEditor() {
           keymap.of([
             indentWithTab,
             { key: "Mod-Enter", run: () => (void renderNow(), true) },
-            { key: "Mod-s", run: () => (void saveScad(), true), preventDefault: true },
+            { key: "Mod-s", run: () => (saveShortcut(), true), preventDefault: true },
           ]),
           EditorView.updateListener.of((u) => {
             if (u.docChanged) editFile(activeRef.current, u.state.doc.toString());

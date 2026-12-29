@@ -7,6 +7,7 @@ import type { CompareResult } from "@/core/analysis/compare";
 import type { VolumeDifference } from "@/core/analysis/volume";
 import type { DeviationField } from "@/core/analysis/field";
 import type { Section } from "@/core/analysis/section";
+import type { CatalogSession } from "@/core/catalog/client";
 
 export type EngineKind = "wasm" | "native";
 export type ModelMode = "source" | "plain" | "deviation";
@@ -30,6 +31,17 @@ export interface Comparison {
   volume: VolumeDifference | null;
   /** The render this comparison belongs to. */
   renderSeq: number;
+}
+
+/** A connection to the catalog that launched ScadDesigner (print-vault's apps): where "Save to catalog" goes. Null when it wasn't opened from one. */
+export interface CatalogState {
+  session: CatalogSession | null;
+  status: "connecting" | "ready" | "saving" | "error" | "expired";
+  message: string | null;
+  /** When the last save to the catalog went through. */
+  savedAt: number | null;
+  /** The save dialog (title, and which kind of save) is open. */
+  dialog: boolean;
 }
 
 export interface State {
@@ -77,6 +89,8 @@ export interface State {
   /** A cut through target and model, perpendicular to an axis. */
   section: { axis: "x" | "y" | "z"; at: number } | null;
   sectionResult: { target: Section | null; model: Section | null } | null;
+
+  catalog: CatalogState | null;
 }
 
 const STORAGE_KEY = "scad-designer:project";
@@ -139,6 +153,7 @@ export const useApp = create<State>(() => ({
   paramValues: {},
   section: null,
   sectionResult: null,
+  catalog: null,
 }));
 
 // Keep the work across reloads (per browser; a convenience, not storage).

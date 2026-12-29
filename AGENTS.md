@@ -13,7 +13,8 @@ A Vite + React + three.js app with a pure TypeScript core, a Node side (native O
 | `src/engine/` | Engine interface, render pipeline, WebAssembly worker engine, HTTP engine, render-service wire format and argument check | pipeline/wire yes |
 | `src/workspace/` | The agent-facing workspace (target, render, compare, view, section, trace) as JSON + PNG | yes (engine injected) |
 | `src/node/` | Native OpenSCAD engine, project loading from disk, render service, MCP server | no |
-| `src/app/` | React UI, store (zustand), scene controller (three.js), analysis worker | no |
+| `src/core/catalog/` | Catalog launch links (`#open`/`#save`), the save-back client (print-vault's apps contract, version 1), which kind of save to offer | yes (fetch injected) |
+| `src/app/` | React UI, store (zustand), scene controller (three.js), analysis worker; `catalog.ts` wires the catalog connection | no |
 
 Keep new logic in `src/core` (or `src/workspace`) with tests, and keep `src/app`/`src/node` as wiring. The browser and the MCP tools must keep producing the same numbers: both go through `renderProject` and `compareMeshes`.
 
@@ -22,6 +23,7 @@ Keep new logic in `src/core` (or `src/workspace`) with tests, and keep `src/app`
 - **Colour tags** (`instrument.ts`): the outermost `color()` wins; children of `linear_extrude`/`rotate_extrude`/`hull`/`minkowski` lose their colour, so those operators are tagged themselves; cut faces keep the cutter's colour; tag colours are `(byte + 0.25) / 255` per channel so truncation and rounding both decode right; the rewrite never adds or removes a newline. `src/node/pipeline.native.test.ts` checks all of this against the real OpenSCAD — if it fails after an OpenSCAD upgrade, OpenSCAD's behaviour changed, not just our code.
 - **Deviation sign** (`compare.ts`): positive = the model is short of the target (missing material), negative = it overshoots (excess). Used by the stats, hotspots, maps, legends and every tool description.
 - **Render service** (`wire.ts`): accepts only the arguments the pipeline builds and paths inside the job; `wire.test.ts` checks that every job the pipeline makes passes. Add a new argument to both or the native engine breaks over HTTP.
+- **Catalog save-back** (`src/core/catalog/`): a mesh opened from the catalog is the target and is never replaced by source (`saveChoices` adds next to it); a repeat `mode=new` is answered by the catalog with the model it already made, and `saveWithRecovery` saves there as a version instead of failing; the save link is stripped from the address bar on load and never appears in `window.scadDesigner.state()`. The contract itself is print-vault's `docs/integrations/apps.mdx`; if it changes version, `CONTRACT_VERSION` and the client change with it.
 - **3MF reading** (`threemf.ts`): base materials and colour groups resolve to per-triangle RGB; components and build items are flattened with their transforms and the model unit.
 
 ## Testing

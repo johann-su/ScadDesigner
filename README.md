@@ -37,6 +37,24 @@ Tracing needs OpenSCAD's **Manifold** backend (the default in 2025+ builds): it 
 - **Parameters** — the customizer parameters of your file, as OpenSCAD itself reads them.
 - **Open…** keeps the file linked where the browser allows it (Chrome, Edge): **Save** writes back, and edits made on disk — by you in another editor or by an agent — load and render here automatically.
 
+## Saving to a catalog
+
+ScadDesigner can be registered as an app in a [print-vault](https://github.com/johann-su/3dp_proj_mgmt) catalog, so designs are saved there instead of to disk. An admin adds it under **Settings → Apps** with:
+
+| Field | Value |
+|---|---|
+| Start URL | `https://<your ScadDesigner>/#save={returnUrl}` |
+| Open-a-file URL | `https://<your ScadDesigner>/#open={fileUrl}&save={returnUrl}` |
+| Opens | `.scad, .3mf` |
+
+The address must match the deployment exactly (scheme, host and port), because the catalog lets only that origin read files and save. For local development that is `http://localhost:5173`.
+
+- **Started from the catalog's Apps page:** your first **Save to catalog** asks for a title and creates a model. Later saves (the button, or Ctrl/Cmd+S) add versions to it. The top bar links to the model.
+- **Opened from a `.scad` file:** the source loads into the editor, and saving makes a new version of that file. **Save as…** puts it in a separate model instead.
+- **Opened from a mesh** (a scan as a `.3mf`): it loads as the target, and the first save asks whether to add your source to that model or to start a new one. The mesh is never overwritten.
+
+While a catalog is connected, **Save** in the file controls still writes to your computer. The connection lasts as long as the catalog's save link, 12 hours, and survives reloads of the tab. The links are taken out of the address bar when the page loads, because the save link is a credential. The client follows version 1 of print-vault's save-back contract (`src/core/catalog/`).
+
 ## Agents
 
 ### MCP (headless)
@@ -62,7 +80,7 @@ Open the same `.scad` in the browser with **Open…** and it follows the agent's
 
 ### In the browser
 
-`window.scadDesigner` drives the open workspace from the devtools console or browser automation (Chrome DevTools MCP, Playwright MCP): `state()`, `setSource(text)`, `render()`, `openTarget(url)`, `compare(tolerance)`, `show({ model, target, view })`, `selectLine(n)`.
+`window.scadDesigner` drives the open workspace from the devtools console or browser automation (Chrome DevTools MCP, Playwright MCP): `state()`, `setSource(text)`, `render()`, `openTarget(url)`, `compare(tolerance)`, `show({ model, target, view })`, `selectLine(n)`. `state()` includes the catalog connection (its status, model and file, never the save link).
 
 ## How a face finds its code
 

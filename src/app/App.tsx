@@ -5,10 +5,13 @@ import { ConsolePanel } from "./panels/ConsolePanel";
 import { Viewport } from "./viewer/Viewport";
 import { Inspector } from "./panels/Inspector";
 import { dropFiles, probeEngines } from "./actions";
+import { initCatalog } from "./catalog";
 
 export function App() {
   useEffect(() => {
     void probeEngines();
+    // Opened from a catalog (print-vault's apps): load the file it handed over and connect "Save to catalog".
+    void initCatalog();
     // Files dropped anywhere outside the viewport count too.
     const over = (e: DragEvent) => e.preventDefault();
     const drop = (e: DragEvent) => {
