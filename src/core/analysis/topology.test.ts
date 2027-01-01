@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { box, cylinder } from "@/core/mesh/primitives";
+import { box, combine, cylinder } from "@/core/mesh/primitives";
 import { weld, type Mesh } from "@/core/mesh/mesh";
 import { meshAdjacency } from "@/core/analysis/feature";
 import { describeCorner, describeEdge, meshTopology, nearestCorner, nearestEdge } from "@/core/analysis/topology";
@@ -55,23 +55,35 @@ test("the nearest edge and corner to a point, and how they read", () => {
   assert.deepEqual(describeCorner(m, t, corner.corner), { point: [40, 30, 10], summary: "corner of 3 faces at (40, 30, 10)" });
 });
 
-test("a noisy surface (a scan) is not crisp: its creases are noise, not edges", () => {
-  // A fine sphere with every vertex pushed in or out at random.
+/** A UV sphere of radius 10, each vertex pushed in or out at random by up to `noise`. */
+function sphere(noise: number, center: [number, number, number] = [0, 0, 0], seg = 64, rings = 32): Mesh {
   let seed = 7;
   const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647) - 0.5;
   const pos: number[] = [];
-  const seg = 64, rings = 32;
   for (let j = 0; j <= rings; j++) for (let i = 0; i < seg; i++) {
     const th = (Math.PI * j) / rings, ph = (2 * Math.PI * i) / seg;
-    const r = 10 + (j === 0 || j === rings ? 0 : rand() * 0.8);
-    pos.push(r * Math.sin(th) * Math.cos(ph), r * Math.sin(th) * Math.sin(ph), r * Math.cos(th));
+    const r = 10 + (j === 0 || j === rings ? 0 : rand() * noise);
+    pos.push(center[0] + r * Math.sin(th) * Math.cos(ph), center[1] + r * Math.sin(th) * Math.sin(ph), center[2] + r * Math.cos(th));
   }
   const idx: number[] = [];
   for (let j = 0; j < rings; j++) for (let i = 0; i < seg; i++) {
     const a = j * seg + i, b = j * seg + ((i + 1) % seg), c = (j + 1) * seg + i, d = (j + 1) * seg + ((i + 1) % seg);
     idx.push(a, c, b, b, c, d);
   }
-  const m = weld(Float32Array.from(pos), Uint32Array.from(idx));
+  return weld(Float32Array.from(pos), Uint32Array.from(idx));
+}
+
+test("a noisy surface (a scan) is not crisp: its creases are noise, not edges", () => {
+  const m = sphere(0.8);
   const t = topo(m);
   assert.equal(t.crisp, false, `${t.faces.length} faces from ${m.indices.length / 3} triangles`);
+});
+
+test("a part rounded all over is crisp: its tessellation still has exactly coplanar neighbours", () => {
+  // Many faces that are neither plane nor cylinder, as on a filleted or lofted part.
+  const balls: Mesh[] = [];
+  for (let i = 0; i < 24; i++) balls.push(sphere(0, [30 * (i % 6), 30 * Math.floor(i / 6), 0], 32, 16));
+  const t = topo(combine(...balls));
+  assert.equal(t.faces.length, 24);
+  assert.equal(t.crisp, true);
 });

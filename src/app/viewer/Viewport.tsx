@@ -1,11 +1,28 @@
 import { useEffect, useRef, useState } from "react";
-import { SceneController, type HoverInfo, type PinScreen } from "./scene";
+import { SceneController, type HoverInfo, type Mark, type PinScreen } from "./scene";
 import { useApp, type ModelMode, type TargetMode, type ViewName } from "../store";
 import { dropFiles, selectTags, setModelMode, setTargetMode } from "../actions";
 import { openNoteCard, pinDraft, setNoteMode, startDraft } from "../notes";
 import { Segmented } from "../ui";
 import { NoteOverlay, draftKey, pinKey } from "./NoteOverlay";
 import { notePins } from "@/core/analysis/place-notes";
+import { noteColor, rgbHex } from "@/core/colormap";
+import type { State } from "../store";
+
+const DONE_COLOR = "#929ca8";
+
+/** What to keep lit in the viewport: the places of the note being written, or of the open note, in its colour. */
+function marksOf(s: State): Mark[] {
+  if (s.draft) {
+    const color = rgbHex(noteColor(s.draft.id));
+    return s.draft.locations.map((l) => ({ on: s.draft!.on, element: l.element, point: l.point, tri: l.tri, color }));
+  }
+  const n = s.openNote !== null ? s.notes?.placed.find((p) => p.id === s.openNote) : undefined;
+  if (!n) return [];
+  const color = n.kind === "done" ? DONE_COLOR : rgbHex(noteColor(n.id));
+  const places = n.locations ?? [{ element: n.element, pin: n.pin }];
+  return places.flatMap((l) => (l.pin ? [{ on: n.on, element: l.element ?? "face", point: l.pin, color }] : []));
+}
 
 const MODEL_MODES: { value: ModelMode; label: string; title: string }[] = [
   { value: "source", label: "Parts", title: "Each piece of code in its own colour" },
@@ -71,6 +88,7 @@ export function Viewport() {
       if (!prev || s.noteMode !== prev.noteMode) sc.setNoteMode(s.noteMode);
       if (!prev || s.snap !== prev.snap) sc.setSnap(s.snap);
       // The draft's text changes on every key; only where it stands matters here.
+      if (!prev || s.notes !== prev.notes || s.openNote !== prev.openNote || s.draft?.locations !== prev.draft?.locations || s.draft?.id !== prev.draft?.id) sc.setMarks(marksOf(s));
       if (!prev || s.notes !== prev.notes || s.draft?.locations !== prev.draft?.locations) {
         const list = (s.notes?.placed ?? []).flatMap((n) => notePins(n).map((p) => ({ key: pinKey(n, p.n), at: p.pin })));
         const draft = (s.draft?.locations ?? []).map((l, k) => ({ key: draftKey(k + 1), at: l.point }));
@@ -116,6 +134,14 @@ export function Viewport() {
       window.removeEventListener("blur", onBlur);
     };
   }, []);
+
+  // Note mode lights what a click would pin to in the colour of the note it would be part of: the one being written, the open one while Shift adds to it, or the next new one.
+  const draftId = useApp((s) => s.draft?.id);
+  const openNote = useApp((s) => s.openNote);
+  const nextId = useApp((s) => s.notes?.nextId ?? 1);
+  useEffect(() => {
+    scene.current?.setHoverColor(rgbHex(noteColor(draftId ?? (openNote !== null && shift ? openNote : nextId))));
+  }, [draftId, openNote, shift, nextId]);
 
   const site = hover?.tag && render?.tags[hover.tag - 1];
   const showMapLegend = (modelMode === "deviation" && hasModel) || (targetMode === "deviation" && hasTarget);
@@ -202,7 +228,7 @@ export function Viewport() {
             </div>
           ) : site && (
             <div>
-              <span className="hover-line">line {site.line}</span> <code>{site.snippet}</code>
+              {noteMode && <><span className="hover-line">Face</span> · </>}<span className="hover-line">line {site.line}</span> <code>{site.snippet}</code>
             </div>
           )}
           {hover.deviation !== undefined && (

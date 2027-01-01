@@ -1,9 +1,9 @@
 // The faces, edges and corners of a mesh as a person means them. OpenSCAD has no such topology of its own — it writes triangles, whose edges include every diagonal of every flat face and every seam of a faceted cylinder — so it is recovered: faces are the regions bounded by creases (feature.ts), an edge is where two faces meet, chained along the mesh edges between them, and a corner is where three or more faces meet. That is what a CAD program calls the faces, edges and vertices you click.
 //
-// On a render or a CAD export this finds the design's edges: a hole's rim is one round edge, a box has twelve straight ones. On a scan, noise cuts the surface into many small or irregular faces, and the edges between them mean nothing: `crisp` says which kind of mesh it is.
+// On a render or a CAD export this finds the design's edges: a hole's rim is one round edge, a box has twelve straight ones. On a scan, noise makes creases everywhere, and the edges between them mean nothing: `crisp` says which kind of mesh it is.
 
-import { bounds, boundsDiagonal, type Mesh } from "@/core/mesh/mesh";
-import { CREASE_DEG, fitFace, partitionFaces, symmetricEigen, type MeshAdjacency, type Vec3 } from "./feature";
+import type { Mesh } from "@/core/mesh/mesh";
+import { CREASE_DEG, partitionFaces, symmetricEigen, type MeshAdjacency, type Vec3 } from "./feature";
 import { fitCircle } from "./section";
 
 export interface TopoEdge {
@@ -29,7 +29,7 @@ export interface MeshTopology {
   faceArea: Float64Array;
   edges: TopoEdge[];
   corners: TopoCorner[];
-  /** The mesh has clean edges (a render, a CAD export), not the noise of a scan. */
+  /** The mesh has clean edges (a render, a CAD export), not the noise of a scan: it has exactly coplanar neighbouring triangles, as only a tessellation does. */
   crisp: boolean;
 }
 
@@ -110,19 +110,21 @@ export function meshTopology(mesh: Mesh, adj: MeshAdjacency, creaseDeg = CREASE_
     }
   }
 
-  // Noise cuts a scan into faces of a triangle or two, many of them, or into faces much smaller than the part that hold most of its surface: either way its edges are not design. Judged leniently: a CAD part taken for a scan would lose its edges, a scan taken for a CAD part only offers some noise.
-  const tiny = 1e-4 * boundsDiagonal(bounds(mesh)) ** 2;
-  let tinyArea = 0;
-  faceArea.forEach((a) => {
-    if (a < tiny) tinyArea += a;
-  });
+  // A CAD tessellation puts exactly coplanar neighbours on every flat face and every flat quad of a curved one; a scan's noise leaves practically none. A part rounded all over still has plenty, where a test for "mostly planes and cylinders" would take it for a scan. Judged leniently: a CAD part taken for a scan would lose its edges, a scan taken for a CAD part only offers some noise.
+  const flat = Math.cos((0.01 * Math.PI) / 180);
+  let interior = 0, coplanar = 0;
+  for (let f = 0; f < nt; f++) {
+    for (let k = 0; k < 3; k++) {
+      const g = adj.neighbours[3 * f + k];
+      if (g < f) continue;
+      interior++;
+      const n = adj.normals;
+      if (n[3 * f] * n[3 * g] + n[3 * f + 1] * n[3 * g + 1] + n[3 * f + 2] * n[3 * g + 2] > flat) coplanar++;
+    }
+  }
+  // A scan with a flat base filled in has coplanar triangles there, but noise still cuts the rest into faces of a triangle or two.
   const fragmented = faces.length > 500 && faces.length > 0.2 * nt;
-  // A CAD part is mostly planes and cylinders; noise merged into larger patches leaves mostly faces that are neither.
-  let irregular = 0;
-  if (!fragmented && faces.length > 20) faces.forEach((tris, f) => {
-    if (fitFace(mesh, adj, tris).kind === "freeform") irregular += faceArea[f];
-  });
-  const crisp = !fragmented && tinyArea <= 0.5 * adj.totalArea && irregular <= 0.5 * adj.totalArea && edges.length <= 20_000;
+  const crisp = !fragmented && coplanar >= 0.02 * interior && edges.length <= 20_000;
   return { faceOf, faces, faceArea, edges, corners, crisp };
 }
 

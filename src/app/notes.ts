@@ -20,13 +20,13 @@ export async function refreshNotes(): Promise<void> {
   const seq = ++placing;
   if (!render || !renderedFiles) return set({ notes: null });
   const { notes, problems } = collectNotes(renderedFiles, render.trace?.result.parsed);
-  if (notes.length === 0) return set({ notes: problems.length ? { list: [], placed: [], problems, renderSeq } : null });
+  if (notes.length === 0) return set({ notes: problems.length ? { list: [], placed: [], problems, renderSeq, nextId: 1 } : null });
   const items = notes.map((note) => ({ note, ownerTags: note.owner && render.trace ? render.trace.tagsAt(note.file, note.owner.nameStart) : null }));
   try {
     await syncModel();
     const placed = await analysis.call<PlacedNote[]>({ method: "placeNotes", items, sites: render.tags, noModel: render.ok ? undefined : "the render failed", traceNote: render.traceNote });
     if (seq !== placing) return;
-    set({ notes: { list: notes, placed, problems, renderSeq } });
+    set({ notes: { list: notes, placed, problems, renderSeq, nextId: nextNoteId(renderedFiles) } });
   } catch (err) {
     if (seq === placing) set({ notesMessage: `Could not place the notes: ${(err as Error).message}` });
   }
@@ -34,10 +34,10 @@ export async function refreshNotes(): Promise<void> {
 
 let snapFor: { render: unknown; target: unknown } | null = null;
 
-/** The edges and corners of the model and the target, for note mode to snap to — fetched when note mode is on, once per render and target. */
+/** The faces, edges and corners of the model and the target, for note mode to snap to and for a note's places to be lit up — fetched when note mode is on or a note is open, once per render and target. */
 async function loadSnap(): Promise<void> {
-  const { render, target, noteMode } = get();
-  if (!noteMode || (snapFor && snapFor.render === render && snapFor.target === target)) return;
+  const { render, target, noteMode, openNote } = get();
+  if ((!noteMode && openNote === null) || (snapFor && snapFor.render === render && snapFor.target === target)) return;
   const asked = (snapFor = { render, target });
   try {
     await syncModel();
@@ -54,7 +54,8 @@ async function loadSnap(): Promise<void> {
 // Placed again whenever what they stand on changes. (setTarget hands the worker the new target before the store changes.)
 useApp.subscribe((s, prev) => {
   if (s.render !== prev.render || s.target !== prev.target) void refreshNotes();
-  if (s.noteMode && (!prev.noteMode || s.render !== prev.render || s.target !== prev.target)) void loadSnap();
+  const wanted = s.noteMode || s.openNote !== null;
+  if (wanted && (!(prev.noteMode || prev.openNote !== null) || s.render !== prev.render || s.target !== prev.target)) void loadSnap();
 });
 
 export function setNoteMode(on: boolean) {

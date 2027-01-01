@@ -8,7 +8,7 @@ import { volumeDifference } from "@/core/analysis/volume";
 import { deviationField } from "@/core/analysis/field";
 import { openEdgeCount, boundsDiagonal } from "@/core/mesh/mesh";
 import { unionBounds } from "@/core/raster/raster";
-import { faceAt, fitFace, meshAdjacency, type FaceFit, type MeshAdjacency } from "@/core/analysis/feature";
+import { CREASE_DEG, faceAt, fitFace, meshAdjacency, partitionFaces, type FaceFit, type MeshAdjacency } from "@/core/analysis/feature";
 import { describeCorner, describeEdge, meshTopology } from "@/core/analysis/topology";
 import { placeNote, type NoteModel } from "@/core/analysis/place-notes";
 import type { MeshTopology } from "@/core/analysis/topology";
@@ -49,6 +49,8 @@ export interface SnapData {
   crisp: boolean;
   edges: SnapEdge[];
   corners: SnapCorner[];
+  /** The face of every triangle, to light up the face a note would be on: on the model one line of code's part of it, as notes describe it. */
+  faceOf?: Int32Array;
 }
 
 export interface Described {
@@ -134,7 +136,9 @@ ctx.onmessage = (e) => {
           const { point, summary } = describeCorner(geom.mesh, topo, i);
           return { point, summary, tags: c.tris.map(tagOf), areas: c.faces.map(areaOf), faces: c.faces.map(faceWords) };
         });
-        return ctx.postMessage({ id, result: { crisp: true, edges, corners } satisfies SnapData }, edges.map((e) => e.points.buffer as ArrayBuffer));
+        // On the model a face stops where another line of code takes over, as a note's description does (faceAt within one tag).
+        const faceOf = tags ? partitionFaces(adj, CREASE_DEG, (f, g) => tags[f] === tags[g]).faceOf : topo.faceOf.slice();
+        return ctx.postMessage({ id, result: { crisp: true, edges, corners, faceOf } satisfies SnapData }, [...edges.map((e) => e.points.buffer as ArrayBuffer), faceOf.buffer as ArrayBuffer]);
       }
       case "describe": {
         if (req.on === "model") {

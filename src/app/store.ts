@@ -55,6 +55,8 @@ export interface NotesState {
   placed: PlacedNote[];
   problems: NoteProblem[];
   renderSeq: number;
+  /** The number the next new note gets (for the colour note mode shows before the click). */
+  nextId: number;
 }
 
 /** One place of a note being written: where the click landed, what it is on, and the code that made it. */

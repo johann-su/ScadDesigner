@@ -52,8 +52,8 @@ export function growFace(adj: MeshAdjacency, seed: number, opts: { creaseDeg?: n
   return flood(adj, seed, Math.cos(((opts.creaseDeg ?? CREASE_DEG) * Math.PI) / 180), (g) => !inFace[g] && (!within || within(g)), (g) => (inFace[g] = 1), new Float32Array(nt * 3));
 }
 
-/** Every triangle in exactly one face: the same faces growFace finds from any of their triangles. */
-export function partitionFaces(adj: MeshAdjacency, creaseDeg = CREASE_DEG): { faceOf: Int32Array; faces: number[][] } {
+/** Every triangle in exactly one face: the same faces growFace finds from any of their triangles. `joins` can keep triangles apart that the crease would not (those of different lines of code). */
+export function partitionFaces(adj: MeshAdjacency, creaseDeg = CREASE_DEG, joins?: (from: number, to: number) => boolean): { faceOf: Int32Array; faces: number[][] } {
   const nt = adj.areas.length;
   const faceOf = new Int32Array(nt).fill(-1);
   const faces: number[][] = [];
@@ -62,13 +62,13 @@ export function partitionFaces(adj: MeshAdjacency, creaseDeg = CREASE_DEG): { fa
   for (let f = 0; f < nt; f++) {
     if (faceOf[f] >= 0) continue;
     const id = faces.length;
-    faces.push(flood(adj, f, cosLimit, (g) => faceOf[g] < 0, (g) => (faceOf[g] = id), eff));
+    faces.push(flood(adj, f, cosLimit, (g, from) => faceOf[g] < 0 && (!joins || joins(from, g)), (g) => (faceOf[g] = id), eff));
   }
   return { faceOf, faces };
 }
 
-/** Triangles reached from `seed` across edges bending less than the limit, among those `open` allows; each is passed to `take` as it is reached. */
-function flood(adj: MeshAdjacency, seed: number, cosLimit: number, open: (tri: number) => boolean, take: (tri: number) => void, eff: Float32Array): number[] {
+/** Triangles reached from `seed` across edges bending less than the limit, among those `open` allows (asked with the triangle it would be reached from); each is passed to `take` as it is reached. */
+function flood(adj: MeshAdjacency, seed: number, cosLimit: number, open: (tri: number, from: number) => boolean, take: (tri: number) => void, eff: Float32Array): number[] {
   const { neighbours, normals, areas } = adj;
   // The normal a triangle is compared by: its own, or for a sliver with none, the one of the triangle it was reached from.
   const own = (f: number) => areas[f] > 1e-12;
@@ -79,7 +79,7 @@ function flood(adj: MeshAdjacency, seed: number, cosLimit: number, open: (tri: n
     const f = out[head];
     for (let k = 0; k < 3; k++) {
       const g = neighbours[3 * f + k];
-      if (g < 0 || !open(g)) continue;
+      if (g < 0 || !open(g, f)) continue;
       if (own(g)) {
         // A sliver as the seed has no normal to compare with: its neighbours set the direction.
         const unknown = !eff[3 * f] && !eff[3 * f + 1] && !eff[3 * f + 2];
