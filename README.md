@@ -94,10 +94,12 @@ It renders with the native OpenSCAD on the machine (`OPENSCAD_BIN`, or `openscad
 | `inspect` | What is at a point of the model or the target: the face as a shape (plane, hole Ø…, boss Ø…) or the nearest edge or corner, the code that made it, the wall thickness behind it and the gap in front of it. |
 | `trace` | What a line of code makes, or which line made the surface at a point. |
 | `note` | Close a note as done (saying what was done) or ask a question pinned at a point, in the file or in code passed as source, for clients that can't edit files. |
+| `read_file`, `edit_file`, `write_file` | The project's code for clients without file tools of their own: read with line numbers a page at a time (very long lines clipped), changed by exact replacement of text that was read (all edits or none) or written whole, each change followed by OpenSCAD's quick check (a parse-only run, about 0.05 s) with the lines of any errors. |
+| `search`, `outline`, `find_symbol` | Lines by text or pattern; the includes, parameters, modules, functions and geometry of each file; where a module, function or variable is defined and used. |
 | `guide` | The workflows below, for the model to read before a task. |
 | `params`, `export_model`, `close_target`, `status` | Customizer parameters, STL export, forgetting the target, workspace state. |
 
-`render { source }` takes the code itself, so a client that can't write files (claude.ai, an app) can still do the whole loop. Open the same `.scad` in the browser with **Open…** and it follows the agent's edits live.
+`render { source }` takes the code itself, so a client that can't write files (claude.ai, an app) can still do the whole loop, editing that code with `edit_file`. The project the code tools work on is the file rendered last and its folder: they don't read or write outside it, write only `.scad` files, and change a file only when the agent has read it and it hasn't changed since (the person may be editing it in the app). They work the way AI coding tools do (exact-text replacement rather than line numbers or diffs, a read before an edit, the changed lines shown back, a check after every change) and take their outline and symbols from the parser the source tags use, rather than an OpenSCAD language server. Open the same `.scad` in the browser with **Open…** and it follows the agent's edits live.
 
 ### Workflows
 

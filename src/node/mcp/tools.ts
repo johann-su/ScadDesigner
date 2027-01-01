@@ -1,10 +1,12 @@
 // The MCP tools: the headless Workspace plus file access. Arguments are checked here by hand (the schemas are deliberately loose so clients don't drop them); a bad argument is a ToolError the model can read and correct.
 
 import { readFile, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { loadMesh } from "@/core/mesh/load";
 import { writeBinaryStl } from "@/core/mesh/stl";
-import { customizerParams, type ParamValue, type Project } from "@/engine/pipeline";
+import { checkProject, customizerParams, type ParamValue, type Project } from "@/engine/pipeline";
+import { applyEdits, EditError, findSymbol, outline, searchFiles, snippet, viewLines, type TextEdit } from "@/core/scad/code-tools";
+import { ProjectSession, SessionError } from "./project-session";
 import type { Engine } from "@/engine/types";
 import { Workspace, WorkspaceError, type TargetTransform } from "@/workspace/workspace";
 import { loadProjectFromDisk } from "@/node/project-files";
@@ -23,6 +25,7 @@ Tools:
 - open_target: the mesh to recreate or measure. place: "bed" stands it on Z=0 centred on X/Y, usually the frame to model in.
 - compare: how far the model is from the target, both ways: statistics, the worst parts by line, hotspots of missing or excess material with the code nearest each, and the volume difference.
 - note: close a note as done, or ask a question pinned at a point, without editing files yourself.
+- Code: read_file (with line numbers, a page at a time), outline (includes, parameters, modules, functions and what each file makes), search and find_symbol (a definition and its uses) read the project; edit_file (exact replacements of text you have read, all or none) and write_file (whole files) change it, each followed by OpenSCAD's quick check with the lines of any errors. The project is the .scad file rendered last and its folder, or the code passed as source. With file tools of your own you can edit the files directly instead.
 - params, export_model, close_target (forget a target from an earlier task), status.
 
 Deviation sign: positive = the model is short of the target (add material there), negative = the model overshoots (remove material).
@@ -53,11 +56,8 @@ export function createPrompts(skills: readonly Skill[]): PromptDefinition[] {
 }
 
 export function createTools(engine: Engine, ws = new Workspace(engine), skills: readonly Skill[] = []): ToolDefinition[] {
-  let lastPath: string | null = null;
-  /** The directory the last project from disk was read relative to, for writing a note edit back. */
-  let lastRoot: string | null = null;
-  /** The last project rendered from source: note edits change it, and render without arguments renders it again. */
-  let inline: Project | null = null;
+  /** The project rendered last — a file on disk and its folder, or code passed as source — which the code tools read and edit. */
+  const session = new ProjectSession();
 
   const json = (value: unknown): ToolContent => ({ type: "text", text: toolJson(value) });
   const image = (png: Uint8Array): ToolContent => ({ type: "image", data: Buffer.from(png).toString("base64"), mimeType: "image/png" });
@@ -65,9 +65,41 @@ export function createTools(engine: Engine, ws = new Workspace(engine), skills: 
     try {
       return await fn();
     } catch (err) {
-      if (err instanceof WorkspaceError) throw new ToolError(err.message);
+      if (err instanceof WorkspaceError || err instanceof SessionError || err instanceof EditError) throw new ToolError(err.message);
       throw err;
     }
+  };
+
+  /** OpenSCAD's quick check of the project after a change to `name`, as lines for the agent. */
+  const checkAfter = async (name: string): Promise<string> => {
+    try {
+      let project = await session.current();
+      if (!(name in project.files)) {
+        // A file the project doesn't include yet is checked on its own.
+        const text = await session.read(name);
+        project = { files: { ...project.files, [name]: text ?? "" }, main: name, ...(project.assets ? { assets: project.assets } : {}) };
+      }
+      const res = await checkProject(engine, project);
+      const secs = `${(res.ms / 1000).toFixed(2)} s`;
+      if (res.diagnostics.length === 0) return `OpenSCAD check: no errors or warnings (${secs}). Render to see the geometry.`;
+      const lines = res.diagnostics.slice(0, 12).map((d) => `  ${d.severity}${d.file ? ` ${d.file}${d.line ? `:${d.line}` : ""}` : ""}: ${d.message}`);
+      return `OpenSCAD check (${secs}): ${res.ok ? "parses, with warnings" : "does not parse"}:\n${lines.join("\n")}${res.diagnostics.length > 12 ? `\n  … ${res.diagnostics.length - 12} more` : ""}`;
+    } catch (err) {
+      return `OpenSCAD check skipped: ${(err as Error).message}`;
+    }
+  };
+
+  /** The project's .scad files by name, or just `file`, for search, outline and find_symbol. */
+  const projectTexts = async (file?: string): Promise<Record<string, string>> => {
+    if (!session.hasProject()) throw new ToolError("No project yet: render a .scad file (path) or code (source), or read a .scad file by its absolute path.");
+    const names = file !== undefined ? [session.name(file)] : await session.list();
+    const out: Record<string, string> = {};
+    for (const n of names) {
+      const text = await session.read(n);
+      if (text === null) throw new ToolError(`${session.shown(n)} does not exist.`);
+      out[n] = text;
+    }
+    return out;
   };
 
   const guideTool: ToolDefinition[] = skills.length
@@ -104,7 +136,8 @@ export function createTools(engine: Engine, ws = new Workspace(engine), skills: 
             engine: engine.info ? await engine.info() : { name: engine.name },
             tolerance: ws.tolerance,
             target: ws.target ? ws.targetInfo() : null,
-            lastRender: ws.model ? { main: lastPath, ...ws.renderSummary(ws.model.output), parts: undefined } : null,
+            project: session.hasProject() ? { main: session.mainPath ?? "code passed as source", ...(session.root ? { folder: session.root } : {}), files: await session.list() } : null,
+            lastRender: ws.model ? { ...ws.renderSummary(ws.model.output), parts: undefined } : null,
             notes: ws.notes ? { open: ws.notes.open.length, answered: ws.notes.answered.length, waiting: ws.notes.waiting.length, done: ws.notes.done, problems: ws.notes.problems.length } : null,
           }),
         ]),
@@ -165,20 +198,18 @@ export function createTools(engine: Engine, ws = new Workspace(engine), skills: 
           const givenPath = optString(args, "path");
           let project: Project;
           if (source !== undefined) {
-            project = inline = { files: { "main.scad": source }, main: "main.scad" };
-            lastPath = lastRoot = null;
-          } else if (givenPath === undefined && !lastPath && inline) {
-            project = inline;
-          } else {
-            const path = givenPath ?? lastPath;
-            if (!path) throw new ToolError("Give the path of the .scad file to render, or its code as source.");
-            lastPath = resolve(path);
-            const loaded = await loadProjectFromDisk(lastPath).catch((err: Error) => {
+            project = { files: { "main.scad": source }, main: "main.scad" };
+            session.openInline(project);
+          } else if (givenPath !== undefined) {
+            const main = resolve(givenPath);
+            const loaded = await loadProjectFromDisk(main).catch((err: Error) => {
               throw new ToolError(err.message);
             });
-            lastRoot = loaded.root;
-            inline = null;
+            session.openDisk(main, loaded.root);
             project = loaded;
+          } else {
+            if (!session.hasProject()) throw new ToolError("Give the path of the .scad file to render, or its code as source.");
+            project = await session.current();
           }
           const parameters = args.parameters as Record<string, ParamValue> | undefined;
           if (parameters !== undefined && (typeof parameters !== "object" || Array.isArray(parameters))) throw new ToolError("parameters must be an object");
@@ -325,36 +356,153 @@ export function createTools(engine: Engine, ws = new Workspace(engine), skills: 
             edit = ws.noteEdit({ action: "ask", text, at, on: optEnum(args, "on", ["model", "target"]), element: optEnum(args, "element", ["face", "edge", "corner"]) });
           }
           const result: Record<string, unknown> = { id: edit.id, comment: edit.comment, next: "render again to see it placed" };
-          if (lastPath && lastRoot) {
-            const path = join(lastRoot, edit.file);
-            const now = await readFile(path, "utf8").catch(() => null);
-            if (now !== edit.before) throw new ToolError(`${path} changed since the last render (edited in the browser, by hand or by you): render again, then retry.`);
-            await writeFile(path, edit.after);
-            result.written = path;
-          } else if (inline) {
-            if (inline.files[edit.file] !== edit.before) throw new ToolError("The code changed since the last render: render again, then retry.");
-            inline = { ...inline, files: { ...inline.files, [edit.file]: edit.after } };
-            result.source = edit.after;
-          } else {
-            throw new ToolError("Render first: notes are read from the code of the last render.");
-          }
+          if (!session.hasProject()) throw new ToolError("Render first: notes are read from the code of the last render.");
+          const now = await session.read(edit.file);
+          if (now !== edit.before) throw new ToolError(`${session.shown(edit.file)} changed since the last render (edited in the app, by hand or by you): render again, then retry.`);
+          // The agent made this change, so a file it had read stays read; one it hadn't, stays unread.
+          const wasSeen = session.lastSeen(edit.file) === edit.before;
+          await session.write(edit.file, edit.after);
+          if (!wasSeen) session.forget(edit.file);
+          if (session.inMemory) result.source = edit.after;
+          else result.written = session.shown(edit.file);
           ws.applyNoteEdit(edit);
           return [json(result)];
+        }),
+    },
+    {
+      name: "read_file",
+      title: "Read a project file",
+      description:
+        "Read a file of the project with line numbers (`    12\t<text>`, like cat -n); by default the main .scad file. file is relative to the project folder, or absolute inside it; with no project yet, the absolute path of a .scad file opens its project without rendering it. offset (1-based line) and limit (number of lines, default 600) read part of a long file. Lines over 500 characters (embedded point lists) are clipped: find text in them with search, and edit around them. Read a file before editing it; the line numbers and the tab after them are not part of the text.",
+      inputSchema: obj({ file: str("Project-relative or absolute path; default the main file."), offset: { type: "integer" }, limit: { type: "integer" } }),
+      annotations: { readOnlyHint: true },
+      run: (args) =>
+        guard(async () => {
+          const file = optString(args, "file");
+          if (!session.hasProject() && file && /\.scad$/i.test(file) && file.startsWith("/")) await session.openPath(file);
+          const name = session.name(file);
+          const text = await session.read(name);
+          if (text === null) throw new ToolError(`${session.shown(name)} does not exist. Files: ${(await session.list()).join(", ") || "none"}.`);
+          session.seen(name, text);
+          const view = viewLines(text, { offset: optNumber(args, "offset"), limit: optNumber(args, "limit") ?? 600 });
+          const more = view.to < view.total ? ` (read on with offset ${view.to + 1})` : "";
+          const clipped = view.clipped.length ? `\nLines ${view.clipped.slice(0, 10).join(", ")}${view.clipped.length > 10 ? ", …" : ""} are clipped at 500 characters: find text in them with search and edit around them.` : "";
+          return [{ type: "text", text: `${session.shown(name)} — lines ${view.from}–${view.to} of ${view.total}${more}${clipped}\n${view.text}` }];
+        }),
+    },
+    {
+      name: "edit_file",
+      title: "Edit a project file",
+      description:
+        "Change a project file by replacing exact text. Each edit's old_text must appear exactly once in the file — copied from read_file without the line numbers, indentation included, with enough lines around it to be unique — unless replace_all is set; it becomes new_text. Several edits apply in order, all or none. Read the file first: an edit is refused if the file changed since you read it (the person may be editing it in the app). Returns the changed lines and OpenSCAD's check of the project (syntax errors and warnings with their lines, no geometry): render to see the result.",
+      inputSchema: obj(
+        {
+          file: str("Project-relative or absolute path; default the main file."),
+          edits: {
+            type: "array",
+            items: obj({ old_text: { type: "string" }, new_text: { type: "string" }, replace_all: { type: "boolean" } }, ["old_text", "new_text"]),
+          },
+        },
+        ["edits"],
+      ),
+      run: (args) =>
+        guard(async () => {
+          const name = session.name(optString(args, "file"));
+          const edits = textEdits(args.edits);
+          const before = await session.read(name);
+          if (before === null) throw new ToolError(`${session.shown(name)} does not exist: write_file makes a new file.`);
+          session.assertFresh(name, before);
+          const result = applyEdits(before, edits);
+          await session.write(name, result.text);
+          const shown = snippet(result.text, result.changed);
+          return [{ type: "text", text: `Edited ${session.shown(name)}: ${result.replacements} replacement${result.replacements === 1 ? "" : "s"}.\n${shown}\n${await checkAfter(name)}` }];
+        }),
+    },
+    {
+      name: "write_file",
+      title: "Write a project file",
+      description:
+        "Write a whole .scad file of the project: a new one (its folders are made), or all of an existing one, which you must have read first. For a change to part of a file use edit_file. Returns OpenSCAD's check of the project, or of the file alone when the project doesn't include it.",
+      inputSchema: obj({ file: str("Project-relative or absolute path, ending in .scad."), text: str("The whole file.") }, ["file", "text"]),
+      run: (args) =>
+        guard(async () => {
+          const name = session.name(reqString(args, "file"));
+          const text = typeof args.text === "string" ? args.text : (() => { throw new ToolError("text is required and must be a string"); })();
+          const before = await session.read(name);
+          if (before !== null) session.assertFresh(name, before);
+          await session.write(name, text);
+          const lines = text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
+          return [{ type: "text", text: `${before === null ? "Created" : "Wrote"} ${session.shown(name)} (${lines} lines).\n${await checkAfter(name)}` }];
+        }),
+    },
+    {
+      name: "search",
+      title: "Search the project's code",
+      description: "Find lines in the project's .scad files by text, or by a regular expression with regex: true, with file and line number (like grep -n); file limits it to one file. Long lines are shown around the match.",
+      inputSchema: obj({ pattern: str("Text to find, or a regular expression with regex: true."), regex: { type: "boolean" }, ignore_case: { type: "boolean" }, file: str("One file to search, project-relative.") }, ["pattern"]),
+      annotations: { readOnlyHint: true },
+      run: (args) =>
+        guard(async () => {
+          const pattern = reqString(args, "pattern");
+          const files = await projectTexts(optString(args, "file"));
+          const { hits, total } = searchFiles(files, pattern, { regex: args.regex === true, ignoreCase: args.ignore_case === true });
+          if (total === 0) return [{ type: "text", text: `No line matches ${JSON.stringify(pattern)} in ${Object.keys(files).length} file${Object.keys(files).length === 1 ? "" : "s"}.` }];
+          const more = total > hits.length ? ` (first ${hits.length} shown)` : "";
+          return [{ type: "text", text: `${total} match${total === 1 ? "" : "es"} for ${JSON.stringify(pattern)}${more}:\n${hits.map((h) => `${h.file}:${h.line}: ${h.text}`).join("\n")}` }];
+        }),
+    },
+    {
+      name: "outline",
+      title: "Outline of the code",
+      description:
+        "The structure of the project's code, like a language server's outline: per file, its includes, customizer groups, variables with their values, functions and modules with their parameters and line ranges, and the statements at file level that make geometry. Without file, every .scad file of the project. Use it to find your way around before reading parts of a large file.",
+      inputSchema: obj({ file: str("One file, project-relative; default every .scad file.") }),
+      annotations: { readOnlyHint: true },
+      run: (args) =>
+        guard(async () => {
+          const files = await projectTexts(optString(args, "file"));
+          const parts = Object.entries(files).map(([file, src]) => {
+            const lines = src.split("\n").length - (src.endsWith("\n") ? 1 : 0);
+            const entries = outline(src).map((e) => {
+              const at = `${e.line}${e.endLine ? `–${e.endLine}` : ""}`.padStart(9);
+              const text = e.kind === "variable" ? `${e.text}${e.inModule ? `   (in ${e.inModule})` : ""}` : e.kind === "geometry" ? `makes: ${e.text}` : e.kind === "function" || e.kind === "module" ? `${e.kind} ${e.text}` : e.text;
+              return `${at}  ${text}`;
+            });
+            return `${file} (${lines} lines)\n${entries.join("\n") || "        (nothing defined or made)"}`;
+          });
+          return [{ type: "text", text: parts.join("\n\n") || "No .scad files in the project." }];
+        }),
+    },
+    {
+      name: "find_symbol",
+      title: "Find a definition and its uses",
+      description: "Where a module, function or variable is defined and every place it is called or read, across the project's .scad files — by identifier, so comments and strings don't count. Scopes are not resolved: a name that is also a parameter somewhere is listed there too.",
+      inputSchema: obj({ name: str("The module, function or variable name.") }, ["name"]),
+      annotations: { readOnlyHint: true },
+      run: (args) =>
+        guard(async () => {
+          const name = reqString(args, "name");
+          const { definitions, references } = findSymbol(await projectTexts(), name);
+          const defs = definitions.length ? definitions.map((d) => `  ${d.file}:${d.line}  ${d.kind}: ${d.text}`).join("\n") : "  (not defined in the project: a built-in, or from a library)";
+          const uses = references.length ? references.slice(0, 80).map((r) => `  ${r.file}:${r.line}  ${r.kind}: ${r.text}`).join("\n") + (references.length > 80 ? `\n  … ${references.length - 80} more` : "") : "  (not used)";
+          return [{ type: "text", text: `${name}\ndefined:\n${defs}\nused (${references.length}):\n${uses}` }];
         }),
     },
     {
       name: "params",
       title: "Customizer parameters",
       description: "The customizer parameters of a .scad file as OpenSCAD reads them (name, type, initial value, range or options, group).",
-      inputSchema: obj({ path: str("Absolute path; default the last rendered file.") }),
+      inputSchema: obj({ path: str("Absolute path; default the project's main file.") }),
       annotations: { readOnlyHint: true },
       run: (args) =>
         guard(async () => {
-          const path = optString(args, "path") ?? lastPath;
-          if (!path) throw new ToolError("Give the path of the .scad file.");
-          const project = await loadProjectFromDisk(resolve(path)).catch((err: Error) => {
-            throw new ToolError(err.message);
-          });
+          const path = optString(args, "path");
+          if (!path && !session.hasProject()) throw new ToolError("Give the path of the .scad file.");
+          const project = path
+            ? await loadProjectFromDisk(resolve(path)).catch((err: Error) => {
+                throw new ToolError(err.message);
+              })
+            : await session.current();
           return [json(await customizerParams(engine, project))];
         }),
     },
@@ -383,6 +531,18 @@ export function toolJson(value: unknown): string {
     1,
   );
   return text.replace(/"\\u0000(\d+)"/g, (_m, i) => inline[Number(i)]);
+}
+
+function textEdits(v: unknown): TextEdit[] {
+  if (!Array.isArray(v) || v.length === 0) throw new ToolError("edits must be a non-empty list of { old_text, new_text }");
+  return v.map((e, i) => {
+    if (typeof e !== "object" || e === null) throw new ToolError(`edit ${i + 1} must be an object { old_text, new_text }`);
+    const { old_text, new_text, replace_all, ...rest } = e as Record<string, unknown>;
+    if (Object.keys(rest).length) throw new ToolError(`edit ${i + 1} takes no ${Object.keys(rest).join(", ")}: use old_text, new_text and replace_all`);
+    if (typeof old_text !== "string" || typeof new_text !== "string") throw new ToolError(`edit ${i + 1} needs old_text and new_text as strings`);
+    if (replace_all !== undefined && typeof replace_all !== "boolean") throw new ToolError(`edit ${i + 1}: replace_all must be true or false`);
+    return { oldText: old_text, newText: new_text, ...(replace_all ? { replaceAll: true } : {}) };
+  });
 }
 
 function optNotes(v: unknown): boolean | number[] | undefined {

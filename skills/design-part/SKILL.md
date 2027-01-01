@@ -22,7 +22,7 @@ The loop is: pin down the requirements, write parametric code, render, look at i
 - Set `$fn` on round features (48–96 for visible curves, at least 32 on holes) or `$fa = 2; $fs = 0.4;` at the top. The tools read a cylinder with fewer than 11 sides as a prism.
 - Keep the code readable for the person who changes it later: one feature per module or block, named after what it is.
 
-Sending the code: if you can write files, write the .scad and call `render { path }`. If you can't, send the whole file as `render { source }` every time, the same text you will hand over at the end.
+Writing the code: with file tools of your own, write the .scad and call `render { path }`. Without them, send the first version as `render { source }` (or `write_file` a new file in an open project), then change it with `edit_file`: exact replacements of text you have read, each checked by OpenSCAD on the spot, so a syntax error comes back with its line before you render. `render {}` renders the change. `read_file` gives the final code to hand over.
 
 ## 3. Render and look
 

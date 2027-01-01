@@ -115,6 +115,17 @@ export async function renderProject(engine: Engine, project: Project, opts: Rend
   };
 }
 
+/** Parse the project with OpenSCAD alone, without making geometry (an AST export): syntax errors and the warnings evaluating the file gives, with their lines, in a tenth of a second even for a large file — what to show after an edit, before the render. */
+export async function checkProject(engine: Engine, project: Project, signal?: AbortSignal): Promise<{ ok: boolean; diagnostics: Diagnostic[]; ms: number }> {
+  const libraries = librariesUsed(project, null);
+  const result = await engine.run({ files: { ...project.assets, ...project.files }, args: [project.main, "-o", "out.ast"], outputs: ["out.ast"], ...(libraries.length ? { libraries } : {}) }, signal);
+  const { diagnostics } = parseLog(result.log, projectPathFor(project.files));
+  const ok = result.exitCode === 0 && !diagnostics.some((d) => d.severity === "error");
+  if (!ok && !diagnostics.some((d) => d.severity === "error")) diagnostics.push({ severity: "error", message: `OpenSCAD exited with code ${result.exitCode}` });
+  // "Can't parse file" only repeats the parser error before it.
+  return { ok, diagnostics: diagnostics.filter((d) => !/^Can't parse file/.test(d.message)), ms: result.ms };
+}
+
 /** Top-level folders of include/use paths that are not project files — the libraries a render needs ("BOSL2" for <BOSL2/std.scad>). */
 export function librariesUsed(project: Project, inst: InstrumentResult | null): string[] {
   const parsed = inst?.parsed ?? Object.fromEntries(Object.entries(project.files).map(([p, s]) => [p, parseScad(s)]));

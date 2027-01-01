@@ -27,7 +27,7 @@ Notes are comments in the code, pinned to places on the part. The person writes 
 
 ## 3. Change the code
 
-- Change the code the note is about (`code.line`). For an edge note, the change usually belongs in the code of the smaller face beside it: the feature, not the plate.
+- Change the code the note is about (`code.line`): `read_file` around that line, then `edit_file`, or use your own file tools. `find_symbol` shows where a module or variable it uses is defined and what else uses it, which is what else the change will affect. For an edge note, the change usually belongs in the code of the smaller face beside it: the feature, not the plate.
 - A module used more than once gives the same line to every copy (`pieces` and a warning). If the note is about one copy (its `at` picks it), that copy needs its own parameter or its own call.
 - Keep each note with its code when you move code, and respect the remarks, which say what must stay as it is. When two notes conflict, ask.
 

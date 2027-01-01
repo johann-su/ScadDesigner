@@ -26,7 +26,7 @@ The loop is: place and measure the target, write code, render, compare, fix the 
 - Put the measured dimensions in named variables at the top, with customizer comments (`width = 40; // [10:100]`), and build in the target's frame.
 - Prefer the operations the part was made with: a plate is `cube()` minus `cylinder()`s; a turned part is `rotate_extrude()` of a profile; an extruded profile is `linear_extrude()` of the section you read; a part symmetric about both axes is one quarter mirrored or rotated four times.
 - Use enough `$fn` on round features that matter (48–96), or compare will report the polygon's flats as deviation.
-- Sending the code: write the file and `render { path }` if you can write files; otherwise send the whole file as `render { source }` each time.
+- Writing the code: with file tools of your own, write the file and `render { path }`. Without them, send the first version as `render { source }` and make each fix with `edit_file` (exact replacements, checked by OpenSCAD at once), then `render {}`. `outline` and `search` find your way around once the file grows.
 
 ## 4. Render and compare
 

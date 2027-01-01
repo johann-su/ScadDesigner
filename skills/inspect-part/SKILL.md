@@ -10,7 +10,7 @@ Answer with numbers you measured, each with how you measured it, and a picture w
 ## 1. Open what you're looking at
 
 - A mesh: `open_target { path }` (STL, 3MF, OBJ). It returns the size, area, volume (closed meshes only) and whether it is watertight. Leave it where it is (no `place`) when the person's coordinates matter or when you will compare it with another file; `place: "bed"` gives a tidy frame for a part on its own.
-- A .scad design: `render { path }` (or `render { source }`) makes it the model, with its size, volume and which line made what.
+- A .scad design: `render { path }` (or `render { source }`) makes it the model, with its size, volume and which line made what. `outline` lists its parameters, modules and what each file makes; `read_file` and `search` read the code.
 - Two meshes (two versions, a scan and its CAD file): open the reference as the target and load the other as the model through OpenSCAD: `render { source: "import(\"/absolute/path/v2.stl\");" }`. Both stay in their file coordinates, so they line up as they were exported. Placing each one on its own would centre them on their own bounds, which shifts them apart as soon as their sizes differ.
 
 ## 2. Measure
