@@ -70,7 +70,8 @@ export async function renderProject(engine: Engine, project: Project, opts: Rend
 
   const libraries = librariesUsed(project, inst);
   const result = await engine.run({ files, args, outputs: [OUTPUT], ...(libraries.length ? { libraries } : {}) }, opts.signal);
-  const { diagnostics, echo } = parseLog(result.log, projectPathFor(project.files));
+  const { diagnostics: raw, echo } = parseLog(result.log, projectPathFor(project.files));
+  const diagnostics = missingFilesAreErrors(raw);
   const bytes = result.outputs[OUTPUT];
   const base = { diagnostics, echo, log: result.log, ms: result.ms, tags: inst?.tags ?? [], trace: null };
 
@@ -119,11 +120,27 @@ export async function renderProject(engine: Engine, project: Project, opts: Rend
 export async function checkProject(engine: Engine, project: Project, signal?: AbortSignal): Promise<{ ok: boolean; diagnostics: Diagnostic[]; ms: number }> {
   const libraries = librariesUsed(project, null);
   const result = await engine.run({ files: { ...project.assets, ...project.files }, args: [project.main, "-o", "out.ast"], outputs: ["out.ast"], ...(libraries.length ? { libraries } : {}) }, signal);
-  const { diagnostics } = parseLog(result.log, projectPathFor(project.files));
+  const diagnostics = missingFilesAreErrors(parseLog(result.log, projectPathFor(project.files)).diagnostics);
   const ok = result.exitCode === 0 && !diagnostics.some((d) => d.severity === "error");
   if (!ok && !diagnostics.some((d) => d.severity === "error")) diagnostics.push({ severity: "error", message: `OpenSCAD exited with code ${result.exitCode}` });
   // "Can't parse file" only repeats the parser error before it.
   return { ok, diagnostics: diagnostics.filter((d) => !/^Can't parse file/.test(d.message)), ms: result.ms };
+}
+
+/** Libraries the engines bundle (public/libraries). */
+const BUNDLED = new Set(["BOSL2"]);
+
+/** OpenSCAD only warns about an include or use it can't find, and renders the rest: everything the missing file would have made is silently gone. That is an error for whoever reads the result, so it is reported as one, saying why. */
+export function missingFilesAreErrors(diagnostics: Diagnostic[]): Diagnostic[] {
+  return diagnostics.map((d) => {
+    const m = /^Can't (?:find include file|open library) '([^']+)'/.exec(d.message);
+    if (!m) return d;
+    const lib = m[1].split("/")[0];
+    const why = BUNDLED.has(lib)
+      ? `${lib} isn't available to this engine (npm run fetch:openscad fetches the bundled copy), so nothing it defines exists and what it would make is missing.`
+      : `It is not in the project folder and not installed for this OpenSCAD, so nothing it defines exists and what it would make is missing.`;
+    return { ...d, severity: "error", message: `${d.message.replace(/\.$/, "")}. ${why}` };
+  });
 }
 
 /** Top-level folders of include/use paths that are not project files — the libraries a render needs ("BOSL2" for <BOSL2/std.scad>). */

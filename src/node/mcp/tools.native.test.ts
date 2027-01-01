@@ -10,6 +10,8 @@ import { createHandler } from "@/node/mcp/protocol";
 import { createPrompts, createTools, INSTRUCTIONS, serverInstructions } from "@/node/mcp/tools";
 import { loadSkills } from "@/node/skill-files";
 import { Workspace } from "@/workspace/workspace";
+import { existsSync } from "node:fs";
+import { LIBRARY_ZIPS } from "@/node/libraries";
 import { renderProject } from "@/engine/pipeline";
 import { writeBinaryStl } from "@/core/mesh/stl";
 
@@ -571,4 +573,15 @@ test("with no project yet, reading a .scad by its absolute path opens its projec
   // The agent's own note edit doesn't make it read the file again.
   data(await tool("note", { action: "done", id: 1, text: "made it 9 mm" }));
   assert.match(await loose("edit_file", { edits: [{ old_text: "hole(30, 10, 8);", new_text: "hole(30, 10, 9);" }] }), /1 replacement/);
+});
+
+test("code that includes BOSL2 renders with the bundled copy, the one the browser uses", { skip: skip || (existsSync(join(LIBRARY_ZIPS, "BOSL2.zip")) ? false : "BOSL2 not fetched (npm run fetch:openscad)"), timeout: 120_000 }, async () => {
+  const { tool, data } = session();
+  const out = data(await tool("render", { source: "include <BOSL2/std.scad>\ncuboid([20, 20, 10], rounding = 2, $fn = 24);\n" }));
+  assert.equal(out.ok, true);
+  assert.deepEqual(out.diagnostics, []);
+  assert.deepEqual(out.bounds.size, [20, 20, 10]);
+  // Rounded: less than the 4000 mm³ of the sharp box.
+  assert.ok(out.volume < 3990 && out.volume > 3800, `volume ${out.volume}`);
+  assert.ok(data(await tool("status")).engine.libraries.some((l: string) => l.startsWith("BOSL2")));
 });

@@ -7,7 +7,7 @@ export interface EngineJob {
   args: string[];
   /** Relative paths to read back after the run (missing ones are simply absent from the result). */
   outputs: string[];
-  /** Bundled libraries the sources include (e.g. "BOSL2"); engines that ship libraries mount these, a native install finds them on its OPENSCADPATH. */
+  /** Bundled libraries the sources include (e.g. "BOSL2"): the WebAssembly engine mounts their zips, the native one unpacks the same zips onto its OPENSCADPATH. */
   libraries?: string[];
 }
 
@@ -22,6 +22,8 @@ export interface EngineResult {
 export interface EngineInfo {
   name: string;
   version?: string;
+  /** The bundled libraries it can mount, with their versions ("BOSL2 v2.0.747"); when BOSL2 isn't among them, code that includes it finds nothing. */
+  libraries?: string[];
 }
 
 export interface Engine {

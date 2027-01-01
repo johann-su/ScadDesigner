@@ -3,5 +3,7 @@ dist/
 # The OpenSCAD WebAssembly build is fetched by `npm run fetch:openscad`, not committed (11 MB, GPL — see README).
 public/openscad/*
 !public/openscad/.gitkeep
+# BOSL2, fetched by the same script: the browser mounts the zip, the native engine unpacks it (src/node/libraries.ts).
+public/libraries/
 .DS_Store
 *.local

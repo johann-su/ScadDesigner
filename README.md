@@ -23,6 +23,8 @@ Drop a mesh (STL, 3MF, OBJ) on the view, or press **Try an example** under Targe
 
 Switch in the top bar. A static build (`npm run build`) has only the WebAssembly engine, unless `VITE_RENDER_URL` points it at a render service (`npm run render-server`, loopback only).
 
+Both engines use the same pinned BOSL2 (fetched and checksum-verified by `npm run fetch:openscad`): the browser mounts the zip, the native engine unpacks it once and puts it first on `OPENSCADPATH`, ahead of any BOSL2 installed on the machine, so both give the same numbers. An `include` or `use` OpenSCAD can't find is reported as an error: OpenSCAD itself only warns and renders without it.
+
 Tracing needs OpenSCAD's **Manifold** backend (the default in 2025+ builds): it is what keeps per-triangle colours through booleans.
 
 ## Using it
@@ -82,7 +84,7 @@ claude mcp add scad-designer -- npx tsx /path/to/ScadDesigner/src/node/mcp/main.
 codex mcp add scad-designer -- npx tsx /path/to/ScadDesigner/src/node/mcp/main.ts    # Codex
 ```
 
-It renders with the native OpenSCAD on the machine (`OPENSCAD_BIN`, or `openscad` on the `PATH`). The agent edits `.scad` files with its own file tools and uses these:
+It renders with the native OpenSCAD on the machine (`OPENSCAD_BIN`, or `openscad` on the `PATH`) and the bundled BOSL2 (run `npm run fetch:openscad` once; `status` lists it under the engine's libraries). The agent edits `.scad` files with its own file tools and uses these:
 
 | Tool | What it does |
 |---|---|

@@ -17,6 +17,8 @@ const OPENSCAD = {
 const BOSL2 = {
   tag: "v2.0.747",
   url: "https://github.com/BelfrySCAD/BOSL2/archive/refs/tags/v2.0.747.zip",
+  // Over the files kept (path, NUL, bytes, NUL, sorted by path) rather than the archive: GitHub doesn't promise its tag archives stay byte-identical, the files in them do.
+  contentSha256: "a902c8c851cbe65493971002371c7864faeb69ad47a862cb6d2f760c418ff87b",
 };
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -53,10 +55,14 @@ async function fetchBosl2() {
     if (rel.endsWith(".scad") && !rel.startsWith("tests/") && !rel.startsWith("examples/")) scad[rel] = data;
     if (rel === "LICENSE") scad[rel] = data;
   }
+  const digest = createHash("sha256");
+  for (const rel of Object.keys(scad).sort()) digest.update(rel).update("\0").update(scad[rel]).update("\0");
+  const sha = digest.digest("hex");
+  if (sha !== BOSL2.contentSha256) throw new Error(`checksum mismatch for ${BOSL2.url}: its files hash to ${sha}`);
   const out = join(root, "public/libraries");
   await mkdir(out, { recursive: true });
   await writeFile(join(out, "BOSL2.zip"), zipSync(scad, { level: 6 }));
-  await writeFile(join(out, "index.json"), JSON.stringify({ BOSL2: { tag: BOSL2.tag, source: BOSL2.url, license: "BSD-2-Clause" } }, null, 2));
+  await writeFile(join(out, "index.json"), JSON.stringify({ BOSL2: { tag: BOSL2.tag, source: BOSL2.url, license: "BSD-2-Clause", contentSha256: sha } }, null, 2));
   console.log(`done (${Object.keys(scad).length} files)`);
 }
 
