@@ -32,6 +32,8 @@ export interface HoverInfo {
   on: "model" | "target";
   /** In note mode: the edge or corner the pointer snaps to, and the code of the faces that meet there. */
   snap?: { kind: "edge" | "corner"; summary: string; tags: number[] };
+  /** Shift is held: a click adds a place to a note. */
+  adding?: boolean;
 }
 
 /** A click in note mode: the surface it landed on, the triangle (of the model or target mesh, as the store holds it) and the point. */
@@ -70,7 +72,8 @@ export interface PinScreen {
 export interface SceneCallbacks {
   onPick(tag: number | null): void;
   onHover(info: HoverInfo | null): void;
-  onNotePick(hit: NoteHit | null): void;
+  /** `add`: Shift was held, to add a place to a note rather than start one. */
+  onNotePick(hit: NoteHit | null, add: boolean): void;
   onPins(pins: PinScreen[]): void;
 }
 
@@ -410,6 +413,12 @@ export class SceneController {
     this.requestFrame();
   }
 
+  /** The pointer on the canvas, in CSS pixels from its top left. */
+  private canvasPoint(e: PointerEvent): { x: number; y: number } {
+    const r = this.renderer.domElement.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  }
+
   private pointer(e: PointerEvent): Vector2 {
     const r = this.renderer.domElement.getBoundingClientRect();
     return new Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
@@ -438,34 +447,63 @@ export class SceneController {
     return this.model.tags[tri];
   }
 
-  /** The corner, else the edge, within a few pixels of where the pointer meets the surface — measured in 3D around that point, at the size a pixel has there, so edges behind the part never snap. */
-  private snapAt(hit: NoteHit): Snap | null {
+  /** The corner, else the edge, within a few pixels of the pointer on screen, and in sight: nearer in 3D than a generous radius round where the pointer meets the surface (so only what is near the surface under it is looked at), and not hidden behind the mesh itself. Measured on screen, a face seen at a slant snaps as readily as one seen square on. */
+  private snapAt(hit: NoteHit, pointer: { x: number; y: number }): Snap | null {
     const index = this.snapData[hit.on];
     if (!index) return null;
     const p = hit.point;
-    const c = this.camera.position;
-    const depth = Math.hypot(p[0] - c.x, p[1] - c.y, p[2] - c.z);
-    const perPixel = (2 * depth * Math.tan((this.camera.fov * Math.PI) / 360)) / Math.max(1, this.renderer.domElement.clientHeight);
-    const d3 = (q: ArrayLike<number>, o = 0) => Math.hypot(q[o] - p[0], q[o + 1] - p[1], q[o + 2] - p[2]);
-    let best: Snap | null = null;
-    const cornerReach = SNAP_CORNER_PX * perPixel;
+    const cam = this.camera.position;
+    const el = this.renderer.domElement;
+    const w = el.clientWidth, h = el.clientHeight;
+    const depth = Math.hypot(p[0] - cam.x, p[1] - cam.y, p[2] - cam.z);
+    const perPixel = (2 * depth * Math.tan((this.camera.fov * Math.PI) / 360)) / Math.max(1, h);
+    const v = new Vector3();
+    const screen = (x: number, y: number, z: number) => {
+      v.set(x, y, z).project(this.camera);
+      return { x: ((v.x + 1) / 2) * w, y: ((1 - v.y) / 2) * h, front: v.z < 1 };
+    };
+    const near3 = (q: ArrayLike<number>, o: number, px: number) => Math.hypot(q[o] - p[0], q[o + 1] - p[1], q[o + 2] - p[2]) <= 8 * px * perPixel;
+    const candidates: Snap[] = [];
     index.data.corners.forEach((corner, i) => {
-      const d = d3(corner.point);
-      if (d <= cornerReach && (!best || d < best.distance)) best = { kind: "corner", on: hit.on, index: i, point: corner.point, distance: d };
+      if (!near3(corner.point, 0, SNAP_CORNER_PX)) return;
+      const s = screen(...corner.point);
+      const d = Math.hypot(s.x - pointer.x, s.y - pointer.y);
+      if (s.front && d <= SNAP_CORNER_PX) candidates.push({ kind: "corner", on: hit.on, index: i, point: corner.point, distance: d });
     });
-    if (best) return best;
-    const edgeReach = SNAP_EDGE_PX * perPixel;
-    index.data.edges.forEach((edge, i) => {
-      const b = index.boxes.subarray(6 * i, 6 * i + 6);
-      if (p[0] < b[0] - edgeReach || p[1] < b[1] - edgeReach || p[2] < b[2] - edgeReach || p[0] > b[3] + edgeReach || p[1] > b[4] + edgeReach || p[2] > b[5] + edgeReach) return;
-      const pts = edge.points;
-      for (let k = 0; k + 5 < pts.length; k += 3) {
-        const q = closestOnSegment(p, pts, k, k + 3);
-        const d = d3(q);
-        if (d <= edgeReach && (!best || d < best.distance)) best = { kind: "edge", on: hit.on, index: i, point: q, distance: d };
-      }
-    });
-    return best;
+    if (candidates.length === 0) {
+      const reach = 8 * SNAP_EDGE_PX * perPixel;
+      index.data.edges.forEach((edge, i) => {
+        const b = index.boxes.subarray(6 * i, 6 * i + 6);
+        if (p[0] < b[0] - reach || p[1] < b[1] - reach || p[2] < b[2] - reach || p[0] > b[3] + reach || p[1] > b[4] + reach || p[2] > b[5] + reach) return;
+        const pts = edge.points;
+        for (let k = 0; k + 5 < pts.length; k += 3) {
+          const a = screen(pts[k], pts[k + 1], pts[k + 2]);
+          const c = screen(pts[k + 3], pts[k + 4], pts[k + 5]);
+          if (!a.front || !c.front) continue;
+          const dx = c.x - a.x, dy = c.y - a.y;
+          const len2 = dx * dx + dy * dy;
+          const t = len2 > 0 ? Math.max(0, Math.min(1, ((pointer.x - a.x) * dx + (pointer.y - a.y) * dy) / len2)) : 0;
+          const d = Math.hypot(a.x + dx * t - pointer.x, a.y + dy * t - pointer.y);
+          if (d > SNAP_EDGE_PX) continue;
+          const q: [number, number, number] = [0, 1, 2].map((j) => pts[k + j] + (pts[k + 3 + j] - pts[k + j]) * t) as [number, number, number];
+          if (near3(q, 0, SNAP_EDGE_PX)) candidates.push({ kind: "edge", on: hit.on, index: i, point: q, distance: d });
+        }
+      });
+    }
+    candidates.sort((x, y) => x.distance - y.distance);
+    return candidates.find((c) => this.inSight(c.point, hit.on)) ?? null;
+  }
+
+  /** Whether a point on the model (or the target) is not hidden behind that mesh itself. */
+  private inSight(point: [number, number, number], on: "model" | "target"): boolean {
+    const mesh = on === "model" ? (this.modelField?.visible ? this.modelField : this.model?.object) : this.targetField?.visible ? this.targetField : this.target?.object;
+    if (!mesh) return true;
+    const to = new Vector3(...point).sub(this.camera.position);
+    const dist = to.length();
+    this.raycaster.set(this.camera.position, to.normalize());
+    this.raycaster.firstHitOnly = true;
+    const [first] = this.raycaster.intersectObject(mesh, false);
+    return !first || first.distance >= dist - Math.max(0.05, dist * 2e-3);
   }
 
   /** Draw the edge (a thick line along it) or the corner (a dot) the pointer snaps to, over everything. */
@@ -560,7 +598,7 @@ export class SceneController {
   }
 
   private pick(e: PointerEvent) {
-    if (this.noteMode) return this.cb.onNotePick(this.snapped(this.noteHit(e)));
+    if (this.noteMode) return this.cb.onNotePick(this.snapped(this.noteHit(e), e), e.shiftKey);
     const found = this.intersect(e);
     if (!found) return this.cb.onPick(null);
     const tag = this.tagOf(found.hit, found.on, found.field);
@@ -568,8 +606,8 @@ export class SceneController {
   }
 
   /** A note-mode hit moved onto the edge or corner it snaps to, described, and tagged with its smallest face's code (the feature: the hole, not the plate around it). */
-  private snapped(hit: NoteHit | null): NoteHit | null {
-    const snap = hit && this.snapAt(hit);
+  private snapped(hit: NoteHit | null, e: PointerEvent): NoteHit | null {
+    const snap = hit && this.snapAt(hit, this.canvasPoint(e));
     const data = snap && this.snapData[snap.on]?.data;
     if (!hit || !snap || !data) return hit;
     const part = snap.kind === "edge" ? data.edges[snap.index] : data.corners[snap.index];
@@ -610,11 +648,11 @@ export class SceneController {
   /** Hover in note mode: what a click would pin to, with the edge or corner it snaps to shown. */
   private noteHover(e: PointerEvent) {
     const hit = this.noteHit(e);
-    const snap = hit && this.snapAt(hit);
+    const snap = hit && this.snapAt(hit, this.canvasPoint(e));
     this.showSnap(snap);
     if (!hit) return this.cb.onHover(null);
     const r = this.renderer.domElement.getBoundingClientRect();
-    const info: HoverInfo = { x: e.clientX - r.left, y: e.clientY - r.top, on: hit.on, ...(hit.tag ? { tag: hit.tag } : {}) };
+    const info: HoverInfo = { x: e.clientX - r.left, y: e.clientY - r.top, on: hit.on, ...(hit.tag ? { tag: hit.tag } : {}), ...(e.shiftKey ? { adding: true } : {}) };
     const data = snap && this.snapData[snap.on]?.data;
     if (snap && data) {
       const part = snap.kind === "edge" ? data.edges[snap.index] : data.corners[snap.index];
@@ -692,14 +730,6 @@ function fieldMesh(field: DeviationField, tolerance: number): ThreeMesh {
   const m = new ThreeMesh(g, new MeshLambertMaterial({ vertexColors: true, flatShading: true, side: DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }));
   m.visible = false;
   return m;
-}
-
-/** The point of segment [a, b] (offsets into a flat xyz array) nearest p. */
-function closestOnSegment(p: [number, number, number], pts: Float32Array, a: number, b: number): [number, number, number] {
-  const ab = [pts[b] - pts[a], pts[b + 1] - pts[a + 1], pts[b + 2] - pts[a + 2]];
-  const len2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
-  const t = len2 > 0 ? Math.max(0, Math.min(1, ((p[0] - pts[a]) * ab[0] + (p[1] - pts[a + 1]) * ab[1] + (p[2] - pts[a + 2]) * ab[2]) / len2)) : 0;
-  return [pts[a] + ab[0] * t, pts[a + 1] + ab[1] * t, pts[a + 2] + ab[2] * t];
 }
 
 /** A round dot, the size of a few pixels however far away, drawn over everything: the corner the pointer snaps to. */

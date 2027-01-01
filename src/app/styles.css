@@ -1128,12 +1128,6 @@ kbd {
   cursor: pointer;
 }
 
-.note-pin.is-ask,
-.note-pin.is-answered {
-  --pin: var(--layout-blue);
-  --pin-ink: var(--layout-blue-ink);
-}
-
 .note-pin.is-done {
   --pin: var(--pencil);
   --pin-ink: var(--sheet-raised);
@@ -1165,6 +1159,11 @@ kbd {
   font-size: 13px;
   box-shadow: 0 8px 24px color-mix(in srgb, var(--ink) 18%, transparent);
   pointer-events: auto;
+}
+
+.note-layer.is-see-through .note-card {
+  opacity: 0.3;
+  pointer-events: none;
 }
 
 .note-card textarea {
@@ -1247,6 +1246,50 @@ kbd {
   text-underline-offset: 2px;
 }
 
+.note-card-places {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+  max-height: 180px;
+  overflow: auto;
+}
+
+.note-card-place {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.note-card-place .note-badge {
+  margin-top: 1px;
+}
+
+.note-card-place-text {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+  color: var(--pencil);
+}
+
+.note-card-place-text .note-card-on {
+  font-size: 12px;
+}
+
+.note-card-place .icon-button {
+  width: 20px;
+  height: 20px;
+}
+
+.note-card-hint {
+  margin: 0;
+  font-size: 11px;
+  color: var(--pencil);
+}
+
 .note-card-faces {
   margin: 2px 0 0;
   padding-left: 16px;
@@ -1275,16 +1318,10 @@ kbd {
   display: inline-grid;
   place-items: center;
   border-radius: 10px;
-  background: var(--note-pin);
-  color: var(--note-pin-ink);
+  background: var(--pin, var(--note-pin));
+  color: var(--pin-ink, var(--note-pin-ink));
   font-size: 11px;
   font-weight: 700;
-}
-
-.note-badge.is-ask,
-.note-badge.is-answered {
-  background: var(--layout-blue);
-  color: var(--layout-blue-ink);
 }
 
 .note-badge.is-done {

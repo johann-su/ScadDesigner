@@ -235,3 +235,46 @@ test("notes on edges and corners are pinned on the nearest one, with the faces t
   // Without a point there is no telling which edge.
   assert.match(byId(3).warning, /needs at \[x, y, z\] to say which/);
 });
+
+const SEVERAL = `module hole(x) translate([x, 10, -1]) cylinder(d = 6, h = 8, $fn = 48);
+difference() {
+  cube([40, 20, 6]);
+  // @note 1 on edge at [13, 10, 6] [33, 10, 6]: chamfer both rims 0.5 mm
+  hole(10); hole(30);
+}
+translate([0, 0, 6]) cube([6, 20, 14]); // @note 2 on edge at [3, 0, 20] corner [40, 20, 6] [100, 100, 100]: soften these
+`;
+
+test("a note at several places is placed at each by its own point, with a pin at each", { skip, timeout: 120_000 }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scad-designer-test-"));
+  const scad = join(dir, "part.scad");
+  await writeFile(scad, SEVERAL);
+  const lineOf = (text: string) => SEVERAL.split("\n").findIndex((l) => l.includes(text)) + 1;
+  const { tool, data } = session();
+  const { notes } = data(await tool("render", { path: scad }));
+  const byId = (id: number) => notes.open.find((n: { id: number }) => n.id === id);
+  type Loc = { n: number; element?: string; pin?: number[]; edge?: { kind: string; diameter?: number; center?: number[]; faces: { code?: { line: number } }[] }; corner?: { point: number[] }; warning?: string };
+
+  // Both rims of the holes one module makes: the comment sits above the calls, each rim is found by its point.
+  const rims = byId(1);
+  assert.equal(rims.code.line, lineOf("hole(10); hole(30);"));
+  assert.equal(rims.pin, undefined);
+  const locs = rims.locations as Loc[];
+  assert.deepEqual(locs.map((l) => [l.n, l.element, l.edge?.kind]), [[1, "edge", "circle"], [2, "edge", "circle"]]);
+  assert.deepEqual(locs.map((l) => l.edge!.center!.slice(0, 2)), [[10, 10], [30, 10]]);
+  assert.ok(locs.every((l) => Math.abs(l.edge!.diameter! - 6) < 0.01 && !l.warning));
+  assert.ok(locs.every((l) => l.edge!.faces.some((f) => f.code?.line === lineOf("module hole"))));
+
+  // Edges and a corner of different code, and a place where nothing is: that one says so, the others do not.
+  const soften = byId(2) as { locations: Loc[] };
+  assert.deepEqual(soften.locations.map((l) => l.element), ["edge", "corner", "edge"]);
+  assert.ok(soften.locations[0].edge!.faces.every((f) => f.code?.line === lineOf("cube([6, 20, 14])")));
+  assert.deepEqual(soften.locations[1].corner!.point, [40, 20, 6]);
+  assert.deepEqual(soften.locations.map((l) => !!l.warning), [false, false, true]);
+  assert.match(soften.locations[2].warning!, /nearest edge is [\d.]+ mm from its point/);
+
+  // A pin at each place, and focus frames them all.
+  const pic = await tool("view", { notes: true, focus: { note: 1 }, width: 320, height: 240 });
+  assert.equal(pic[0].type, "image");
+  assert.deepEqual(data(pic).legend.notes.map((n: { id: number; pins?: number }) => [n.id, n.pins]), [[1, 2], [2, 3]]);
+});

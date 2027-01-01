@@ -57,22 +57,29 @@ export interface NotesState {
   renderSeq: number;
 }
 
-/** A note being written: where the click landed and what it is on, until it is pinned or dropped. */
-export interface NoteDraft {
-  on: "model" | "target";
+/** One place of a note being written: where the click landed, what it is on, and the code that made it. */
+export interface DraftLocation {
   /** A face, or the edge or corner the click snapped to. */
   element: "face" | "edge" | "corner";
   point: [number, number, number];
   tri: number;
-  /** Source tag of the model face clicked. */
+  /** Source tag of the model face clicked (for an edge or corner: of its smallest face). */
   tag: number | null;
   /** The face, once the worker has read it ("hole Ø6.5 × 12, axis Z at (10, 15)"), or the edge or corner. */
   surface: string | null;
   /** For an edge or a corner: the faces that meet there. */
   faces?: string[];
-  /** The code the note is written above (on the model), or the code nearest it (on the target). */
+  /** The code that made it (on the model), or the code nearest it (on the target). */
   code: { file: string; line: number; call: string } | null;
+}
+
+/** A note being written, until it is pinned or dropped: on the model or the target, at one place or several (Shift-click adds). */
+export interface NoteDraft {
+  on: "model" | "target";
+  locations: DraftLocation[];
   text: string;
+  /** The number it will get when pinned, for its colour meanwhile. */
+  id: number;
 }
 
 export interface State {

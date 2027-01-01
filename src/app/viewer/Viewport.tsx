@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { SceneController, type HoverInfo, type PinScreen } from "./scene";
 import { useApp, type ModelMode, type TargetMode, type ViewName } from "../store";
 import { dropFiles, selectTags, setModelMode, setTargetMode } from "../actions";
-import { cancelDraft, openNoteCard, setNoteMode, startDraft } from "../notes";
+import { openNoteCard, pinDraft, setNoteMode, startDraft } from "../notes";
 import { Segmented } from "../ui";
-import { DRAFT_KEY, NoteOverlay, pinKey } from "./NoteOverlay";
+import { NoteOverlay, draftKey, pinKey } from "./NoteOverlay";
+import { notePins } from "@/core/analysis/place-notes";
 
 const MODEL_MODES: { value: ModelMode; label: string; title: string }[] = [
   { value: "source", label: "Parts", title: "Each piece of code in its own colour" },
@@ -31,9 +32,11 @@ export function Viewport() {
   const scene = useRef<SceneController | null>(null);
   const [hover, setHover] = useState<HoverInfo | null>(null);
   const [pins, setPins] = useState<PinScreen[]>([]);
+  // Shift held in note mode: the cards let clicks through, so places under them can be added.
+  const [shift, setShift] = useState(false);
   const [dragging, setDragging] = useState(false);
   const noteMode = useApp((s) => s.noteMode);
-  // A note card open by the pointer: the hover readout would sit on top of it.
+  // A note card open by the pointer: the hover readout would sit on top of it — unless Shift is held, to find the next place to add.
   const noteCardOpen = useApp((s) => !!s.draft || (s.openNote !== null && !!s.notes?.placed.some((n) => n.id === s.openNote)));
   const modelMode = useApp((s) => s.modelMode);
   const targetMode = useApp((s) => s.targetMode);
@@ -49,7 +52,10 @@ export function Viewport() {
     const sc = new SceneController(host.current!, {
       onPick: (tag) => selectTags(tag ? [tag] : []),
       onHover: setHover,
-      onNotePick: (hit) => (hit ? void startDraft(hit) : cancelDraft()),
+      // A click beside the part leaves a note being written alone: it closes only with Enter or its buttons.
+      onNotePick: (hit, add) => {
+        if (hit) void startDraft(hit, add);
+      },
       onPins: setPins,
     });
     scene.current = sc;
@@ -65,9 +71,10 @@ export function Viewport() {
       if (!prev || s.noteMode !== prev.noteMode) sc.setNoteMode(s.noteMode);
       if (!prev || s.snap !== prev.snap) sc.setSnap(s.snap);
       // The draft's text changes on every key; only where it stands matters here.
-      if (!prev || s.notes !== prev.notes || s.draft?.point !== prev.draft?.point) {
-        const list = (s.notes?.placed ?? []).flatMap((n) => (n.pin ? [{ key: pinKey(n), at: n.pin }] : []));
-        sc.setPins(s.draft ? [...list, { key: DRAFT_KEY, at: s.draft.point }] : list);
+      if (!prev || s.notes !== prev.notes || s.draft?.locations !== prev.draft?.locations) {
+        const list = (s.notes?.placed ?? []).flatMap((n) => notePins(n).map((p) => ({ key: pinKey(n, p.n), at: p.pin })));
+        const draft = (s.draft?.locations ?? []).map((l, k) => ({ key: draftKey(k + 1), at: l.point }));
+        sc.setPins([...list, ...draft]);
       }
     };
     sync(useApp.getState());
@@ -87,13 +94,27 @@ export function Viewport() {
         e.preventDefault();
         setNoteMode(!s.noteMode);
       } else if (e.key === "Escape") {
-        if (s.draft) cancelDraft();
-        else if (s.openNote !== null) openNoteCard(null);
+        // A note being written is not dropped by a stray key: Cancel drops it.
+        if (s.draft) return;
+        if (s.openNote !== null) openNoteCard(null);
         else if (s.noteMode) setNoteMode(false);
+      } else if (e.key === "Enter" && !e.shiftKey && s.draft) {
+        e.preventDefault();
+        void pinDraft();
       }
     };
+    const onShift = (e: KeyboardEvent) => e.key === "Shift" && setShift(e.type === "keydown");
+    const onBlur = () => setShift(false);
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onShift);
+    window.addEventListener("keyup", onShift);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", onShift);
+      window.removeEventListener("keyup", onShift);
+      window.removeEventListener("blur", onBlur);
+    };
   }, []);
 
   const site = hover?.tag && render?.tags[hover.tag - 1];
@@ -114,7 +135,8 @@ export function Viewport() {
         void dropFiles(e.dataTransfer.files);
       }}
     >
-      <div className="viewport-canvas" ref={host} />
+      {/* While a note is being written, turning the view must not take the focus from its text: pressing on the canvas would. */}
+      <div className="viewport-canvas" ref={host} onMouseDown={(e) => useApp.getState().draft && e.preventDefault()} />
 
       <div className="viewport-bar viewport-bar-top">
         <Segmented label="Model" value={modelMode} options={MODEL_MODES} onChange={setModelMode} disabled={!hasModel} disabledValues={hasTarget ? [] : ["deviation"]} />
@@ -163,7 +185,7 @@ export function Viewport() {
         </div>
       )}
 
-      <NoteOverlay screens={pins} />
+      <NoteOverlay screens={pins} seeThrough={shift && noteMode} />
 
       {noteMode && (
         <div className="note-hint" role="status">
@@ -171,7 +193,7 @@ export function Viewport() {
         </div>
       )}
 
-      {hover && !noteCardOpen && (site || hover.snap || hover.deviation !== undefined) && (
+      {hover && (!noteCardOpen || hover.adding) && (site || hover.snap || hover.deviation !== undefined) && (
         <div className="hover-card" style={{ left: hover.x + 14, top: hover.y + 14 }}>
           {hover.snap ? (
             <div>

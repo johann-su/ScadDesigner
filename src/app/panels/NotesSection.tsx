@@ -1,12 +1,15 @@
 // The notes in the code, as a list: what each asks, what it is on and where in the code, whether it is done — and the way to pin a new one. The same notes an agent reads with render.
 
 import { useApp } from "../store";
-import { Section } from "../ui";
+import { noteStyle, Section } from "../ui";
 import { clearDoneNotes, deleteNote, focusNote, markNoteDone, noteKind as kindOf, setNoteMode } from "../notes";
 import type { PlacedNote } from "@/core/analysis/place-notes";
 
 function where(n: PlacedNote): string {
-  const on = n.edge ? `edge: ${n.edge.summary}` : n.corner ? n.corner.summary : n.surface ? n.surface.summary : n.on === "target" ? "the target" : "";
+  const first = n.locations?.[0];
+  const at = first ?? n;
+  const what = at.edge ? `edge: ${at.edge.summary}` : at.corner ? at.corner.summary : at.surface ? at.surface.summary : n.on === "target" ? "the target" : "";
+  const on = n.locations ? `${n.locations.length} places · ${what}` : what;
   const code = n.code ? `line ${n.code.line}` : "";
   return [n.kind === "ask" && !n.answer ? "waiting for your answer" : "", on, code].filter(Boolean).join(" · ");
 }
@@ -44,7 +47,10 @@ export function NotesSection() {
             return (
               <li key={`${n.file}:${n.line}:${n.id}`} className={`notes-item is-${kind}${n.id === openNote ? " is-open" : ""}`}>
                 <button className="notes-row" onClick={() => focusNote(n.id)} title={kind !== "done" ? n.warning : undefined}>
-                  <span className={`note-badge is-${kind}`}>{n.id}</span>
+                  <span className={`note-badge is-${kind}`} style={kind === "done" ? undefined : noteStyle(n.id)}>
+                    {n.id}
+                    {kind === "ask" ? "?" : ""}
+                  </span>
                   <span className="notes-text">{n.text || "(no text)"}</span>
                   {/* A done note's warnings no longer matter. */}
                   <span className={`notes-where${n.warning && kind !== "done" ? " is-warning" : ""}`}>{where(n) || (kind !== "done" ? n.warning : "")}</span>

@@ -1,13 +1,13 @@
 // Notes in the browser: read from the rendered sources after every render, placed on it by the analysis worker (the same placement the MCP tools use), pinned in the viewport, and written back into the code — a new note above the line that made the face clicked (or at the top, for one on the target), done, reopened, answered, removed. The code is where notes live: an agent reads them there, and edits to a linked file reach it at once.
 
-import { useApp, type NoteDraft } from "./store";
+import { useApp, type DraftLocation } from "./store";
 import { analysis, syncModel } from "./analysis-client";
 import { focusRegion, revealLine, writeSource } from "./actions";
 import type { Described, SnapData } from "./analysis.worker";
 import type { NoteHit } from "./viewer/scene";
 import { collectNotes, type Note } from "@/core/scad/notes";
-import { insertAnswer, insertNoteAbove, insertTargetNote, nextNoteId, removeNotes, setNoteDone } from "@/core/scad/note-edit";
-import type { PlacedNote } from "@/core/analysis/place-notes";
+import { insertAnswer, insertNoteAbove, insertTargetNote, nextNoteId, removeNotes, setNoteDone, setNoteLocations } from "@/core/scad/note-edit";
+import { notePins, type PlacedNote } from "@/core/analysis/place-notes";
 
 const set = useApp.setState;
 const get = useApp.getState;
@@ -61,37 +61,38 @@ export function setNoteMode(on: boolean) {
   set({ noteMode: on, ...(on ? { openNote: null } : { draft: null }), notesMessage: null });
 }
 
-/** A click in note mode: start a note there (or move the one being written, keeping its text), and — on a face — ask the worker what face it is. An edge or a corner comes described from the snap. */
-export async function startDraft(hit: NoteHit): Promise<void> {
-  const { render, draft } = get();
+/** A click in note mode. With Shift it adds a place: to the note being written, or — with a note's card open — to that note. Otherwise it starts a note there (keeping the text of one being written). A face is described by the worker; an edge or a corner comes described from the snap. */
+export async function startDraft(hit: NoteHit, add = false): Promise<void> {
+  const { render, draft, openNote } = get();
+  if (add && !draft && openNote !== null) return addNoteLocation(openNote, hit);
   const site = hit.on === "model" && hit.tag ? render?.tags[hit.tag - 1] : undefined;
-  const point = hit.point.map((v) => Math.round(v * 100) / 100) as NoteDraft["point"];
-  const element = hit.element ?? "face";
-  set({
-    draft: {
-      on: hit.on,
-      element,
-      point,
-      tri: hit.tri,
-      tag: hit.tag ?? null,
-      surface: hit.summary ?? null,
-      ...(hit.faces ? { faces: hit.faces } : {}),
-      code: site ? { file: site.file, line: site.line, call: site.snippet } : null,
-      text: draft?.text ?? "",
-    },
-    openNote: null,
-    notesMessage: null,
-  });
+  const loc: DraftLocation = {
+    element: hit.element ?? "face",
+    point: hit.point.map((v) => Math.round(v * 100) / 100) as DraftLocation["point"],
+    tri: hit.tri,
+    tag: hit.tag ?? null,
+    surface: hit.summary ?? null,
+    ...(hit.faces ? { faces: hit.faces } : {}),
+    code: site ? { file: site.file, line: site.line, call: site.snippet } : null,
+  };
+  if (add && draft) {
+    if (hit.on !== draft.on) return set({ notesMessage: `This note is on the ${draft.on}: a note is on the model or the target, not both.` });
+    set({ draft: { ...draft, locations: [...draft.locations, loc] }, notesMessage: null });
+  } else {
+    const { renderedFiles, files } = get();
+    set({ draft: { on: hit.on, locations: [loc], text: draft?.text ?? "", id: draft?.id ?? nextNoteId(renderedFiles ?? files) }, openNote: null, notesMessage: null });
+  }
   // An edge or corner of the model comes with all there is to say; on the target it still wants the code nearest it.
-  if (element !== "face" && hit.on === "model") return;
+  if (loc.element !== "face" && hit.on === "model") return;
   try {
     await syncModel();
     const { face, nearestTag } = await analysis.call<Described>({ method: "describe", on: hit.on, tri: hit.tri });
     const d = get().draft;
-    if (!d || d.tri !== hit.tri || d.on !== hit.on) return;
+    const i = d ? d.locations.indexOf(loc) : -1;
+    if (!d || i < 0) return;
     const near = nearestTag ? get().render?.tags[nearestTag - 1] : undefined;
-    // An edge or corner on the target keeps its own words; it only wants the code nearest it.
-    set({ draft: { ...d, surface: d.element === "face" ? face.summary : d.surface, code: d.code ?? (near ? { file: near.file, line: near.line, call: near.snippet } : null) } });
+    const described: DraftLocation = { ...loc, surface: loc.element === "face" ? face.summary : loc.surface, code: loc.code ?? (near ? { file: near.file, line: near.line, call: near.snippet } : null) };
+    set({ draft: { ...d, locations: d.locations.map((l, k) => (k === i ? described : l)) } });
   } catch {
     // The description is a courtesy; the note can be pinned without it.
   }
@@ -102,32 +103,53 @@ export function setDraftText(text: string) {
   if (d) set({ draft: { ...d, text } });
 }
 
+export function removeDraftLocation(index: number) {
+  const d = get().draft;
+  if (!d) return;
+  const locations = d.locations.filter((_, k) => k !== index);
+  set({ draft: locations.length ? { ...d, locations } : null });
+}
+
 export function cancelDraft() {
   set({ draft: null, notesMessage: null });
 }
 
-/** Write the note being drafted into the code: above the line that made the face on the model, at the top of the main file on the target. */
+/** Write the note being drafted into the code, one comment for all its places: on the model above the code of its first place (which is the one line that makes them all, when one does), on the target at the top of the main file. */
 export async function pinDraft(): Promise<void> {
   const { draft: d, render, renderedFiles, main } = get();
-  if (!d || !d.text.trim()) return;
+  if (!d || !d.text.trim() || d.locations.length === 0) return;
   if (!render?.ok || !renderedFiles) return set({ notesMessage: "Render the code first: a note is written next to the code that made the face." });
   const id = nextNoteId(renderedFiles);
+  const fields = { kind: "note" as const, id, locations: d.locations.map((l) => ({ element: l.element, at: l.point })), text: d.text };
   let file: string;
   let next: string;
   if (d.on === "model") {
-    const site = d.tag ? render.tags[d.tag - 1] : undefined;
+    const tag = d.locations.find((l) => l.tag)?.tag;
+    const site = tag ? render.tags[tag - 1] : undefined;
     const call = site ? render.trace?.result.parsed[site.file]?.calls.find((c) => c.nameStart === site.nameStart) : undefined;
     if (!site || !call) return set({ notesMessage: render.traceNote ?? "This face cannot be traced to a line of code, so there is nowhere to write its note." });
     file = site.file;
-    next = insertNoteAbove(renderedFiles[file], call, { kind: "note", id, element: d.element, at: d.point, text: d.text }).src;
+    next = insertNoteAbove(renderedFiles[file], call, fields).src;
   } else {
     file = main;
-    next = insertTargetNote(renderedFiles[file], { kind: "note", id, element: d.element, at: d.point, text: d.text }).src;
+    next = insertTargetNote(renderedFiles[file], fields).src;
   }
   const refused = await writeSource(file, renderedFiles[file], next);
   if (refused) return set({ notesMessage: refused });
   set({ draft: null, noteMode: false, notesMessage: null, openNote: id });
 }
+
+/** Shift-click with a note's card open: one more place for that note, written into its head. */
+async function addNoteLocation(id: number, hit: NoteHit): Promise<void> {
+  const found = noteFor(id);
+  if (!found) return;
+  if ((hit.on === "target") !== found.note.onTarget) return set({ notesMessage: `Note ${id} is on the ${found.note.onTarget ? "target" : "model"}: a note is on the model or the target, not both.` });
+  const at = hit.point.map((v) => Math.round(v * 100) / 100) as DraftLocation["point"];
+  await editNote(id, (src, n) => setNoteLocations(src, n, [...n.locations, { element: hit.element ?? "face", at }]));
+}
+
+/** Take one place away from a note that has several. */
+export const removeNoteLocation = (id: number, index: number) => editNote(id, (src, n) => setNoteLocations(src, n, n.locations.filter((_, k) => k !== index)));
 
 /** How a note is shown: a note, a question waiting for an answer, an answered one, or done. */
 export function noteKind(n: PlacedNote): "note" | "ask" | "answered" | "done" {
@@ -176,7 +198,14 @@ export function openNoteCard(id: number | null) {
 export function focusNote(id: number) {
   openNoteCard(id);
   const p = noteFor(id)?.placed;
-  if (!p?.pin) return;
+  if (!p) return;
+  const pins = notePins(p);
+  if (pins.length > 1) {
+    const min = [0, 1, 2].map((d) => Math.min(...pins.map((q) => q.pin[d]))) as [number, number, number];
+    const max = [0, 1, 2].map((d) => Math.max(...pins.map((q) => q.pin[d]))) as [number, number, number];
+    return focusRegion(min, max);
+  }
+  if (!p.pin) return;
   const face = p.surface && !(p.surface.kind === "freeform" && !p.surface.distinct) ? p.surface : null;
   // An edge: its ends, or the extent of its circle.
   const r = p.edge?.diameter !== undefined ? p.edge.diameter / 2 : 0;

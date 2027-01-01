@@ -1,7 +1,7 @@
 // Writing notes into the source: a new note next to the code that made the face clicked (or at the top of the file, for a note on the target), and the edits the notes list makes — done, reopened, answered, removed. Each takes the source the notes were read from and returns the new source; everything else stays as it was, and a new note reads back (notes.ts) as about the code it was written for.
 
 import type { CallSite } from "./parse";
-import { collectNotes, type Note, type NoteElement, type NoteKind, type SourceNote, type Vec3 } from "./notes";
+import { collectNotes, type Note, type NoteElement, type NoteKind, type NoteLocation, type SourceNote, type Vec3 } from "./notes";
 
 export interface NoteFields {
   kind: NoteKind;
@@ -10,14 +10,19 @@ export interface NoteFields {
   /** Face unless said. */
   element?: NoteElement;
   at?: Vec3 | null;
+  /** Several places (instead of element and at). */
+  locations?: NoteLocation[];
   text: string;
 }
 
-/** A note as a comment: `// @note 3 at [x, y, z]: text`, or a block comment where the text runs over several lines or code follows on the line. `indent` goes in front of a block comment's later lines. */
+/** A note as a comment: `// @note 3 on edge at [x, y, z] [x, y, z]: text`, or a block comment where the text runs over several lines or code follows on the line. The head names the first place's kind; a later place of another kind names its own. `indent` goes in front of a block comment's later lines. */
 export function formatNote(n: NoteFields, block = false, indent = ""): string {
-  const element = n.element && n.element !== "face" ? n.element : "";
+  const places = n.locations ?? (n.at ? [{ element: n.element ?? "face", at: n.at }] : []);
+  const kindOf = places[0]?.element ?? n.element ?? "face";
+  const element = kindOf !== "face" ? kindOf : "";
   const on = n.onTarget ? `on target${element ? ` ${element}` : ""}` : element ? `on ${element}` : "";
-  const head = [`@${n.kind}`, n.id !== null ? String(n.id) : "", on, n.at ? `at [${n.at.map(num).join(", ")}]` : ""].filter(Boolean).join(" ");
+  const at = places.length ? `at ${places.map((p) => `${p.element !== kindOf ? `${p.element} ` : ""}[${p.at.map(num).join(", ")}]`).join(" ")}` : "";
+  const head = [`@${n.kind}`, n.id !== null ? String(n.id) : "", on, at].filter(Boolean).join(" ");
   const lines = n.text.trim().split(/\r?\n/).map((l) => l.trim());
   const text = lines.join("\n");
   if (!block && lines.length <= 1) return text ? `// ${head}: ${text}` : `// ${head}`;
@@ -59,6 +64,15 @@ export function insertTargetNote(src: string, note: NoteFields): { src: string; 
 
 /** A target note, or an answer under one, on a line of its own: the group new target notes join. */
 const TOP_NOTE = /^\s*\/\/\s*@(?:(?:note|done|ask)\b[^:\n]*\bon\s+target\b|answer\b)/;
+
+/** The places a note is pinned to, rewritten (one added, one taken away); its number, kind and text stay. */
+export function setNoteLocations(src: string, note: SourceNote, locations: NoteLocation[]): string {
+  const block = src.startsWith("/*", note.start);
+  const lineStart = src.lastIndexOf("\n", note.start - 1) + 1;
+  const indent = /^[ \t]*/.exec(src.slice(lineStart))![0];
+  const comment = formatNote({ kind: note.kind, id: note.id, onTarget: note.onTarget, locations, text: note.text }, block, indent);
+  return src.slice(0, note.start) + comment + src.slice(note.end);
+}
 
 /** Mark a note (or a question) done, or open it again as a note. */
 export function setNoteDone(src: string, note: SourceNote, done: boolean): string {

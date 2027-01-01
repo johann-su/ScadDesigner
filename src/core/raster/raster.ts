@@ -302,7 +302,8 @@ function drawPins(pins: Pin[], toScreen: (x: number, y: number, z: number) => Ve
     const digits = [...pin.label].filter((ch) => ch >= "0" && ch <= "9");
     const scale = 2 * px;
     const textW = digits.length * 5 * scale + Math.max(0, digits.length - 1) * scale;
-    const r = Math.max(9 * px, textW / 2 + 4 * px);
+    // Room round the digits inside the white rim: white digits touching it would merge into it.
+    const r = Math.max(11 * px, textW / 2 + 5 * px);
     // Up and to the right of the spot, or mirrored where that leaves the picture.
     const off = 16 * px;
     const bx = sx + off + r < W ? sx + off : sx - off;

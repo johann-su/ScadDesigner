@@ -4,7 +4,7 @@
 //   translate([10, 15, -1]) cylinder(d = 6.5, h = 12);
 //   translate([28, 8, 4]) cube([8, 14, 7]); // @note 4: 2 mm deeper
 //
-// Kinds: @note (the person's request, open), @ask (the agent's question, open until answered), @answer (the person's answer to an @ask, by number), @done (closed: what was asked and what was done). The head before the colon is optional: a number (the one on the pin); `on target` for a note on the target mesh rather than the model, `on edge` or `on corner` for one on an edge or a corner rather than a face (`on target edge` for both); and `at [x, y, z]` (mm) for the spot it was pinned to — which picks the copy when the code below makes several, says which edge or corner, and tells when that code has moved away. Without a colon the rest of the comment is the text.
+// Kinds: @note (the person's request, open), @ask (the agent's question, open until answered), @answer (the person's answer to an @ask, by number), @done (closed: what was asked and what was done). The head before the colon is optional: a number (the one on the pin); `on target` for a note on the target mesh rather than the model, `on edge` or `on corner` for one on an edge or a corner rather than a face (`on target edge` for both); and `at [x, y, z]` (mm) for the spot it was pinned to — which picks the copy when the code below makes several, says which edge or corner, and tells when that code has moved away. One note can be at several places: `at [x, y, z] [x, y, z] corner [x, y, z]`, each of the kind the head says unless it names its own. Without a colon the rest of the comment is the text.
 //
 // A note on its own line is about the statement right below it: the call (everything it makes, children included) or the module definition. A block comment right in front of a call, on its line, is about that call. A note at the end of a line is about the statement that starts on that line. A note above anything else (an assignment, a closing brace) is about no code and is found by its point, if it has one.
 
@@ -16,6 +16,12 @@ export type Vec3 = [number, number, number];
 export type NoteKind = "note" | "done" | "ask" | "answer";
 /** What on the surface a note is pinned to: a face, an edge where two faces meet, or a corner where three or more do (topology.ts). */
 export type NoteElement = "face" | "edge" | "corner";
+
+/** One of the places a note is pinned to. */
+export interface NoteLocation {
+  element: NoteElement;
+  at: Vec3;
+}
 
 /** What a note is about in the code. */
 export interface NoteOwner {
@@ -44,9 +50,12 @@ export interface SourceNote {
   end: number;
   /** Pinned on the target mesh, not on the model. */
   onTarget: boolean;
+  /** What its first place is: a face, an edge or a corner. */
   element: NoteElement;
-  /** The spot it was pinned to, mm. */
+  /** Its first place, mm. */
   at: Vec3 | null;
+  /** Every place it is pinned to, the first one included; empty when it gives none. */
+  locations: NoteLocation[];
   text: string;
   owner: NoteOwner | null;
   /** Why it has no owner. */
@@ -60,7 +69,8 @@ export interface NoteProblem {
 }
 
 const KIND = /^[\s*]*@(note|done|ask|answer)\b/;
-const HEAD = /^\s*(\d+)?\s*(?:on\s+(?:(target|model)(?:\s+(edge|corner|face))?|(edge|corner|face)))?\s*(?:at\s*\[([^\]]*)\])?\s*$/;
+const POINT = String.raw`(?:(?:edge|corner|face)\s*)?\[[^\]]*\]`;
+const HEAD = new RegExp(String.raw`^\s*(\d+)?\s*(?:on\s+(?:(target|model)(?:\s+(edge|corner|face))?|(edge|corner|face)))?\s*(?:at\s*(${POINT}(?:\s*${POINT})*))?\s*$`);
 
 /** The notes written in one file. Comments that are not notes are ignored; notes that cannot be read are problems, not notes. */
 export function readNotes(file: string, src: string, parsed: ParsedScad = parseScad(src)): { notes: SourceNote[]; problems: NoteProblem[] } {
@@ -84,18 +94,21 @@ export function readNotes(file: string, src: string, parsed: ParsedScad = parseS
       problem(`Cannot read "@${kind[1]}${headText}:" — write it as @${kind[1]} 3 on edge at [x, y, z]: text (the number, "on target", "on edge", "on corner" and "at" are optional).`);
       continue;
     }
-    let id: number | null = null, onTarget = false, element: NoteElement = "face", at: Vec3 | null = null, text: string;
+    let id: number | null = null, onTarget = false, element: NoteElement = "face", text: string;
+    const locations: NoteLocation[] = [];
     if (head) {
       if (head[1]) id = Number(head[1]);
       onTarget = head[2] === "target";
       element = (head[3] ?? head[4] ?? "face") as NoteElement;
-      if (head[5] !== undefined) {
-        const xyz = head[5].split(",").map((v) => (v.trim() ? Number(v) : NaN));
-        if (xyz.length !== 3 || xyz.some((v) => !Number.isFinite(v))) {
-          problem(`@${kind[1]} at [${head[5]}] is not a point: write at [x, y, z] in mm.`);
-          continue;
-        }
-        at = xyz as Vec3;
+      let bad: string | null = null;
+      for (const m of (head[5] ?? "").matchAll(/(?:(edge|corner|face)\s*)?\[([^\]]*)\]/g)) {
+        const xyz = m[2].split(",").map((v) => (v.trim() ? Number(v) : NaN));
+        if (xyz.length !== 3 || xyz.some((v) => !Number.isFinite(v))) bad ??= m[2];
+        else locations.push({ element: (m[1] as NoteElement | undefined) ?? element, at: xyz as Vec3 });
+      }
+      if (bad !== null) {
+        problem(`@${kind[1]} at [${bad}] is not a point: write at [x, y, z] in mm.`);
+        continue;
       }
       text = colonHead ? cleanText(rest.slice(colon + 1)) : "";
     } else {
@@ -106,7 +119,8 @@ export function readNotes(file: string, src: string, parsed: ParsedScad = parseS
       continue;
     }
     const { owner, why } = ownerOf(parsed, src, c, line);
-    notes.push({ kind: kind[1] as NoteKind, id, file, line, start: c.start, end: c.end, onTarget, element, at, text, owner, ...(owner ? {} : { unowned: why }) });
+    const first = locations[0];
+    notes.push({ kind: kind[1] as NoteKind, id, file, line, start: c.start, end: c.end, onTarget, element: first?.element ?? element, at: first?.at ?? null, locations, text, owner, ...(owner ? {} : { unowned: why }) });
   }
   return { notes, problems };
 }

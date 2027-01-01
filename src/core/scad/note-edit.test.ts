@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseScad } from "@/core/scad/parse";
 import { collectNotes, readNotes } from "@/core/scad/notes";
-import { formatNote, insertAnswer, insertNoteAbove, insertTargetNote, nextNoteId, removeNotes, setNoteDone } from "@/core/scad/note-edit";
+import { formatNote, insertAnswer, insertNoteAbove, insertTargetNote, nextNoteId, removeNotes, setNoteDone, setNoteLocations } from "@/core/scad/note-edit";
 
 const callNamed = (src: string, name: string, nth = 0) => parseScad(src).calls.filter((c) => c.name === name)[nth];
 const shape = (src: string) => parseScad(src).calls.map((c) => [c.name, c.parent?.name ?? null]);
@@ -93,6 +93,30 @@ sphere(2); /* @note 3: smoother */ cylinder(1);
   // All done notes at once.
   const done = collectNotes({ "m.scad": src }).notes.filter((n) => n.kind === "done");
   assert.equal(removeNotes(src, done), src.replace("// @done 4: thicker — it is\n", ""));
+});
+
+test("a note at several places lists them after at, naming the kind of any that differs from the first", () => {
+  const locations = [{ element: "edge" as const, at: [7.084, 10.67, 5] as [number, number, number] }, { element: "edge" as const, at: [27, 10, 5] as [number, number, number] }, { element: "corner" as const, at: [0, 20, 20] as [number, number, number] }];
+  assert.equal(formatNote({ kind: "note", id: 3, locations, text: "round these" }), "// @note 3 on edge at [7.08, 10.67, 5] [27, 10, 5] corner [0, 20, 20]: round these");
+  assert.equal(formatNote({ kind: "note", id: 5, onTarget: true, locations: [{ element: "face", at: [1, 2, 3] }, { element: "face", at: [4, 5, 6] }], text: "x" }), "// @note 5 on target at [1, 2, 3] [4, 5, 6]: x");
+  // And reads back as written.
+  const { notes } = collectNotes({ "m.scad": `${formatNote({ kind: "note", id: 3, locations, text: "round these" })}\ncube(1);` });
+  assert.deepEqual(notes[0].locations, [{ element: "edge", at: [7.08, 10.67, 5] }, { element: "edge", at: [27, 10, 5] }, { element: "corner", at: [0, 20, 20] }]);
+});
+
+test("a note's places are rewritten in place, its number, kind and text kept, beside code too", () => {
+  const src = `difference() {
+  // @note 3 on edge at [7, 10, 5]: chamfer these
+  cube(1); // @ask 4 at [1, 1, 1]: which side?
+}
+`;
+  const by = (s: string, id: number) => collectNotes({ "m.scad": s }).notes.find((n) => n.pin === id)!;
+  const added = setNoteLocations(src, by(src, 3), [...by(src, 3).locations, { element: "edge", at: [27, 10, 5] }]);
+  assert.equal(added, src.replace("[7, 10, 5]: chamfer", "[7, 10, 5] [27, 10, 5]: chamfer"));
+  const ask = setNoteLocations(src, by(src, 4), [{ element: "face", at: [1, 1, 1] }, { element: "corner", at: [1, 1, 0] }]);
+  assert.equal(ask, src.replace("@ask 4 at [1, 1, 1]: which", "@ask 4 at [1, 1, 1] corner [1, 1, 0]: which"));
+  // Back to one place.
+  assert.equal(setNoteLocations(added, by(added, 3), [by(added, 3).locations[1]]), src.replace("[7, 10, 5]", "[27, 10, 5]"));
 });
 
 test("a new note's number is past every number on a pin, numbered or not", () => {

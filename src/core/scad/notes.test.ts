@@ -100,6 +100,24 @@ cube(1);`;
   assert.deepEqual(notes.map((n) => [n.id, n.onTarget, n.element]), [[1, false, "edge"], [2, true, "corner"], [3, false, "corner"], [4, true, "face"], [5, false, "face"]]);
 });
 
+test("one note can be at several places, each an edge, corner or face", () => {
+  const src = `// @note 3 on edge at [7, 10, 5] [27, 10, 5]: chamfer both rims
+// @note 4 on edge at [40, 0, 5] corner [0, 20, 20] face[1,2,3]: round these
+// @note 5 on target at [1, 2, 3] [4, 5, 6]: leave these out
+// @note 6 at [1, 2, 3] [4, 5]: one is not a point
+cube(1);`;
+  const { notes, problems } = readNotes("main.scad", src);
+  assert.deepEqual(problems.map((p) => p.line), [4]);
+  assert.deepEqual(notes.map((n) => [n.id, n.onTarget, n.locations]), [
+    [3, false, [{ element: "edge", at: [7, 10, 5] }, { element: "edge", at: [27, 10, 5] }]],
+    [4, false, [{ element: "edge", at: [40, 0, 5] }, { element: "corner", at: [0, 20, 20] }, { element: "face", at: [1, 2, 3] }]],
+    [5, true, [{ element: "face", at: [1, 2, 3] }, { element: "face", at: [4, 5, 6] }]],
+  ]);
+  // The first place is also the note's own element and point.
+  assert.deepEqual([notes[1].element, notes[1].at], ["edge", [40, 0, 5]]);
+  assert.deepEqual(readNotes("m.scad", "// @note 1: no place\ncube(1);").notes[0].locations, []);
+});
+
 test("the head is optional: without a colon, or with one in the text, the rest is the text", () => {
   const src = `// @note make it bigger
 // @note the ratio should be 2:1

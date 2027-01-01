@@ -9,11 +9,11 @@ import { SurfaceQuery } from "@/core/analysis/surface";
 import { deviationField } from "@/core/analysis/field";
 import { axisPlane, frameFor, sectionMesh, type Section, type SectionFrame, type Vec3 } from "@/core/analysis/section";
 import { sectionToScad } from "@/core/analysis/section-scad";
-import { deviationColor, MODEL_COLOR, rgbHex, TARGET_COLOR, tagColor } from "@/core/colormap";
+import { deviationColor, MODEL_COLOR, noteColor, rgbHex, TARGET_COLOR, tagColor } from "@/core/colormap";
 import { plotLoops, renderLayers, unionBounds, type Layer, type Pin, type ViewName } from "@/core/raster/raster";
 import type { MeshAdjacency } from "@/core/analysis/feature";
 import type { MeshTopology } from "@/core/analysis/topology";
-import { placeNote, type NoteModel, type PlacedNote } from "@/core/analysis/place-notes";
+import { notePins, placeNote, type NoteModel, type PlacedNote } from "@/core/analysis/place-notes";
 import { collectNotes, type NoteProblem } from "@/core/scad/notes";
 
 export type { PlacedNote } from "@/core/analysis/place-notes";
@@ -68,8 +68,6 @@ export interface NoteReport {
   problems: NoteProblem[];
 }
 
-const NOTE_COLOR: [number, number, number] = [0.96, 0.69, 0.13];
-const ASK_COLOR: [number, number, number] = [0.22, 0.46, 0.86];
 
 const round = (v: number, digits = 3) => {
   const f = 10 ** digits;
@@ -336,22 +334,33 @@ export class Workspace {
     if (focus && "note" in focus) {
       const id = focus.note;
       const note = this.placed.find((n) => n.id === id);
-      if (!note?.pin) throw new WorkspaceError(note ? `Note ${id} has no pin to focus on${note.warning ? `: ${note.warning}` : "."}` : `There is no open note ${id}.`);
+      const pins = note ? notePins(note) : [];
+      if (!note || pins.length === 0) throw new WorkspaceError(note ? `Note ${id} has no pin to focus on${note.warning ? `: ${note.warning}` : "."}` : `There is no open note ${id}.`);
       // The face under the pin and the pin, with some room round them; around the pin alone where there is no distinct face.
       const face = note.surface && !(note.surface.kind === "freeform" && !note.surface.distinct) ? note.surface : null;
-      if (face) {
+      if (pins.length > 1) {
+        // Every place of the note, with some room round them.
+        const min = [0, 1, 2].map((d) => Math.min(...pins.map((p) => p.pin[d]))) as Vec3;
+        const max = [0, 1, 2].map((d) => Math.max(...pins.map((p) => p.pin[d]))) as Vec3;
+        const pad = Math.max(3, 0.15 * Math.hypot(...boundsSize({ min, max })));
+        focus = { min: min.map((v) => v - pad) as Vec3, max: max.map((v) => v + pad) as Vec3 };
+      } else if (face && note.pin) {
         const min = face.min.map((v, i) => Math.min(v, note.pin![i])) as Vec3;
         const max = face.max.map((v, i) => Math.max(v, note.pin![i])) as Vec3;
         const pad = Math.max(1.5, 0.15 * Math.hypot(...boundsSize({ min, max })));
         focus = { min: min.map((v) => v - pad) as Vec3, max: max.map((v) => v + pad) as Vec3 };
       } else {
-        focus = { center: note.pin, radius: Math.max(3, 0.08 * Math.hypot(...boundsSize(fit))) };
+        focus = { center: pins[0].pin, radius: Math.max(3, 0.08 * Math.hypot(...boundsSize(fit))) };
       }
     }
     const pins: Pin[] = [];
     if (opts.notes) {
-      for (const n of this.placed) if (n.pin) pins.push({ at: n.pin, label: String(n.id), color: n.kind === "ask" ? ASK_COLOR : NOTE_COLOR });
-      legend.notes = this.placed.map((n) => ({ id: n.id, pin: n.pin ? rgbHex(n.kind === "ask" ? ASK_COLOR : NOTE_COLOR) : "not placed", kind: n.kind, text: n.text }));
+      // Each note in its own colour, the same at all its places.
+      for (const n of this.placed) for (const p of notePins(n)) pins.push({ at: p.pin, label: String(n.id), color: noteColor(n.id) });
+      legend.notes = this.placed.map((n) => {
+        const count = notePins(n).length;
+        return { id: n.id, pin: count ? rgbHex(noteColor(n.id)) : "not placed", ...(count > 1 ? { pins: count } : {}), kind: n.kind, text: n.text };
+      });
     }
     if (focus && "center" in focus) {
       const [x, y, z] = focus.center;
