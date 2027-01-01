@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { applyEdits, EditError, findSymbol, outline, searchFiles, snippet, viewLines } from "@/core/scad/code-tools";
+import { applyEdits, EditError, findSymbol, isolateStatement, outline, searchFiles, snippet, topStatements, viewLines } from "@/core/scad/code-tools";
 import { parseScad } from "@/core/scad/parse";
 
 const SRC = `include <BOSL2/std.scad>
@@ -108,4 +108,17 @@ test("a symbol's definitions and uses are found by identifier, not in comments o
   assert.deepEqual(r.references.map((x) => [x.kind, x.line]), [["call", 18], ["call", 19]]);
   const v = findSymbol(files, "holes");
   assert.deepEqual([v.definitions.map((d) => [d.kind, d.line]), v.references.map((x) => [x.kind, x.line])], [[["variable", 4]], [["use", 14]]]);
+});
+
+test("a top-level statement is isolated with the root modifier, keeping its transforms; each is named by the comment above it", () => {
+  const src = "// Base plate\ncube([20, 20, 2]);\n\ntranslate([0, 0, 5])\n  // not a name: inside the statement\n  sphere(3);\nmodule m() cube(1);\n";
+  assert.deepEqual(topStatements(src), [
+    { line: 2, snippet: "cube([20, 20, 2]) — Base plate" },
+    { line: 4, snippet: "translate([0, 0, 5])" },
+  ]);
+  const iso = isolateStatement(src, 4);
+  assert.ok(iso);
+  assert.equal(iso.src, src.replace("translate([0, 0, 5])", "!translate([0, 0, 5])"));
+  assert.equal(isolateStatement(src, 3), null);
+  assert.equal(isolateStatement(src, 7), null);
 });

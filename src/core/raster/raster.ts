@@ -1,4 +1,4 @@
-// A small software rasterizer for pictures an agent can look at: orthographic views of the model and the target (solid, ghosted or colour-mapped), with feature edges, and 2D plots of sections. It runs anywhere — Node with no GPU, a worker — so headless tools return the same pictures the app would show. Rendered at 2x and box-filtered down for anti-aliasing.
+// A small software rasterizer for pictures an agent can look at: orthographic views of the model and the target (solid, ghosted or colour-mapped), with feature edges, optionally cut open at a plane with the cut faces hatched, and 2D plots of sections. It runs anywhere — Node with no GPU, a worker — so headless tools return the same pictures the app would show. Rendered at 2x and box-filtered down for anti-aliasing.
 
 import { bounds as meshBounds, triangleNormals, type Bounds } from "@/core/mesh/mesh";
 import type { RGB } from "@/core/colormap";
@@ -23,12 +23,15 @@ export interface Layer {
   edgeSource?: { positions: Float32Array; indices: Uint32Array };
   /** Triangles tinted in a colour (what a note is on, as the browser lights it): per triangle 0 for none or 1 + an index into `colors`. */
   tint?: { tris: Uint8Array | Uint16Array; colors: RGB[] };
+  /** Under a clip, the colour of the cut face seen through each triangle from inside (rgb per triangle): one per solid piece, so a cut face is one colour whatever surface lies behind it. Without it, the triangle's own colour. */
+  capColors?: Float32Array;
 }
 
-/** A polyline drawn over the picture in a dark casing (an edge a note is on); where a surface hides it, it is drawn faded. */
+/** A polyline drawn over the picture in a dark casing (an edge a note is on); where a surface hides it, it is drawn faded, or not at all with `behind: "hidden"`. */
 export interface Line {
   points: Vec3[];
   color: RGB;
+  behind?: "faded" | "hidden";
 }
 
 export interface RenderSpec {
@@ -43,6 +46,13 @@ export interface RenderSpec {
   /** Numbered pins on the surface (notes); one behind the part is drawn faded. */
   pins?: Pin[];
   lines?: Line[];
+  /** Cut everything away on one side of a plane — where normal · p > offset — and show the cut faces hatched in each part's colour: the inside of interlocking parts and mechanisms. */
+  clip?: {
+    normal: Vec3;
+    offset: number;
+    /** Parts' sections at the plane, each a list of closed loops on it (even-odd: outlines and holes): where two or more cover the same spot they overlap, drawn red and cross-hatched. */
+    overlaps?: Vec3[][][];
+  };
 }
 
 export interface Pin {
@@ -122,6 +132,19 @@ export function renderLayers(layers: Layer[], spec: RenderSpec): Image {
   for (let i = 0; i < W * H; i++) color.set(bg, 3 * i);
   const ghostDepth = new Float32Array(W * H).fill(-Infinity);
   const ghostColor = new Float32Array(W * H * 4);
+  const clip = spec.clip;
+  /** How far a point is on the cut-away side of the plane (positive: cut away). */
+  const cutSide = clip ? (x: number, y: number, z: number) => clip.normal[0] * x + clip.normal[1] * y + clip.normal[2] * z - clip.offset : null;
+  // The depth of the cut plane at a pixel (the view is orthographic and u, v, w orthonormal): a cut face lies there, so edges and pins behind it stay hidden.
+  const nu = clip ? dot(clip.normal, cam.u) : 0, nv = clip ? dot(clip.normal, cam.v) : 0, nw = clip ? dot(clip.normal, cam.w) : 0;
+  const planeDepth = (sx: number, sy: number, fallback: number) => {
+    if (!clip || Math.abs(nw) < 1e-6) return fallback;
+    const a = xc + (sx - W / 2) / scale, b = yc - (sy - H / 2) / scale;
+    return Math.max(fallback, (clip.offset - a * nu - b * nv) / nw);
+  };
+  // Per layer, its own nearest surface at each pixel: where that is a face seen from inside, the ray went into the solid through the cut, and the pixel shows its cut face — whatever another part (overlapping it) has inside.
+  const ownDepth = clip ? new Float32Array(W * H) : null;
+  const ownTri = clip ? new Int32Array(W * H) : null;
 
   const drawLayer = (layer: Layer, ghost: boolean) => {
     const pos = layer.positions;
@@ -132,6 +155,13 @@ export function renderLayers(layers: Layer[], spec: RenderSpec): Image {
     const screen = new Float32Array(nv * 3);
     for (let i = 0; i < nv; i++) screen.set(toScreen(pos[3 * i], pos[3 * i + 1], pos[3 * i + 2]), 3 * i);
     const base = layer.color ?? [0.75, 0.76, 0.8];
+    // Per vertex, how far it lies on the cut-away side; interpolated per pixel like depth (exact in an orthographic view).
+    const side = cutSide ? Float32Array.from({ length: nv }, (_, i) => cutSide(pos[3 * i], pos[3 * i + 1], pos[3 * i + 2])) : null;
+    const own = side && !ghost;
+    if (own) {
+      ownDepth!.fill(-Infinity);
+      ownTri!.fill(0);
+    }
     for (let f = 0; f < idx.length / 3; f++) {
       const a = idx[3 * f], b = idx[3 * f + 1], c = idx[3 * f + 2];
       const x0 = screen[3 * a], y0 = screen[3 * a + 1], z0 = screen[3 * a + 2];
@@ -139,8 +169,15 @@ export function renderLayers(layers: Layer[], spec: RenderSpec): Image {
       const x2 = screen[3 * c], y2 = screen[3 * c + 1], z2 = screen[3 * c + 2];
       const area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
       if (Math.abs(area) < 1e-9) continue;
+      const s0 = side ? side[a] : 0, s1 = side ? side[b] : 0, s2 = side ? side[c] : 0;
+      if (side && s0 > 0 && s1 > 0 && s2 > 0) continue;
+      const partlyCut = side !== null && (s0 > 0 || s1 > 0 || s2 > 0);
       let nx = normals[3 * f], ny = normals[3 * f + 1], nz = normals[3 * f + 2];
-      if (nx * cam.w[0] + ny * cam.w[1] + nz * cam.w[2] < 0) {
+      // Looking at the inside of a solid: through a cut, that is the cut face.
+      const inside = nx * cam.w[0] + ny * cam.w[1] + nz * cam.w[2] < 0;
+      if (inside && side && ghost) continue;
+      const cap = inside && side !== null;
+      if (inside) {
         nx = -nx;
         ny = -ny;
         nz = -nz;
@@ -160,8 +197,14 @@ export function renderLayers(layers: Layer[], spec: RenderSpec): Image {
           const w1 = ((x2 - sx) * (y0 - sy) - (x0 - sx) * (y2 - sy)) / area;
           const w2 = 1 - w0 - w1;
           if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+          if (partlyCut && w0 * s0 + w1 * s1 + w2 * s2 > 0) continue;
           const z = w0 * z0 + w1 * z1 + w2 * z2;
           const p = py * W + px;
+          if (own && z > ownDepth![p]) {
+            ownDepth![p] = z;
+            ownTri![p] = cap ? -(f + 1) : f + 1;
+          }
+          if (cap) continue;
           if (z <= zbuf[p]) continue;
           zbuf[p] = z;
           let r: number, g: number, bl: number;
@@ -196,12 +239,29 @@ export function renderLayers(layers: Layer[], spec: RenderSpec): Image {
         }
       }
     }
+    if (!own) return;
+    // The cut faces, at the plane: flat and hatched, so one never reads as a lit surface.
+    const cc = layer.capColors;
+    const tc = layer.triColors;
+    for (let p = 0; p < W * H; p++) {
+      if (ownTri![p] >= 0) continue;
+      const f = -ownTri![p] - 1;
+      const px = p % W, py = Math.floor(p / W);
+      const z = planeDepth(px + 0.5, py + 0.5, ownDepth![p]);
+      if (z <= depth[p]) continue;
+      depth[p] = z;
+      const [cr, cg, cb] = cc ? [cc[3 * f], cc[3 * f + 1], cc[3 * f + 2]] : tc ? [tc[3 * f], tc[3 * f + 1], tc[3 * f + 2]] : base;
+      const stripe = (px + py) % (6 * SS) < 2 * SS ? 0.72 : 1;
+      color[3 * p] = (0.5 * cr + 0.12) * stripe;
+      color[3 * p + 1] = (0.5 * cg + 0.12) * stripe;
+      color[3 * p + 2] = (0.5 * cb + 0.12) * stripe;
+    }
   };
 
   for (const layer of layers) if ((layer.opacity ?? 1) >= 1) drawLayer(layer, false);
   // Edges of opaque layers before ghosts, so a ghost in front dims them too.
   const depthSpan = depthRange(depth);
-  for (const layer of layers) if ((layer.opacity ?? 1) >= 1 && layer.edges) drawEdges(layer, toScreen, depth, color, W, H, depthSpan * 0.004, [0.12, 0.13, 0.16], 0.75);
+  for (const layer of layers) if ((layer.opacity ?? 1) >= 1 && layer.edges) drawEdges(layer, toScreen, depth, color, W, H, depthSpan * 0.004, [0.12, 0.13, 0.16], 0.75, cutSide);
   for (const layer of layers) if ((layer.opacity ?? 1) < 1) drawLayer(layer, true);
   // A ghost surface lying on a solid one (the target's face where the model already matches it) must not tint it: only a ghost clearly in front counts.
   const ghostBias = depthSpan * 0.002;
@@ -211,8 +271,37 @@ export function renderLayers(layers: Layer[], spec: RenderSpec): Image {
     for (let k = 0; k < 3; k++) color[3 * p + k] = color[3 * p + k] * (1 - a) + ghostColor[4 * p + k] * a;
   }
 
-  if (spec.lines?.length) drawLines(spec.lines, toScreen, depth, color, W, H, depthSpan * 0.01);
-  if (spec.pins?.length) drawPins(spec.pins, toScreen, depth, color, W, H, depthSpan * 0.01);
+  if (clip?.overlaps && clip.overlaps.length > 1) {
+    // Each part's section filled into a count, even-odd by scanline; the plane must be what is seen there.
+    const count = new Uint8Array(W * H);
+    const inside = new Uint8Array(W * H);
+    for (const loops of clip.overlaps) {
+      inside.fill(0);
+      const edges = loops.flatMap((loop) => loop.map((pt, i) => [toScreen(...pt), toScreen(...loop[(i + 1) % loop.length])]));
+      for (let py = 0; py < H; py++) {
+        const sy = py + 0.5;
+        const xs: number[] = [];
+        for (const [a, b] of edges) if ((a[1] <= sy) !== (b[1] <= sy)) xs.push(a[0] + ((sy - a[1]) / (b[1] - a[1])) * (b[0] - a[0]));
+        xs.sort((x, y) => x - y);
+        for (let k = 0; k + 1 < xs.length; k += 2) {
+          for (let px = Math.max(0, Math.ceil(xs[k] - 0.5)); px <= Math.min(W - 1, Math.floor(xs[k + 1] - 0.5)); px++) inside[py * W + px] = 1;
+        }
+      }
+      for (let p = 0; p < W * H; p++) count[p] += inside[p];
+    }
+    const bias = depthSpan * 0.004;
+    for (let p = 0; p < W * H; p++) {
+      if (count[p] < 2) continue;
+      const px = p % W, py = Math.floor(p / W);
+      const at = planeDepth(px + 0.5, py + 0.5, -Infinity);
+      if (depth[p] > at + bias) continue;
+      const cross = (px + py) % (5 * SS) < SS || (px - py + 5 * SS * 1000) % (5 * SS) < SS;
+      color.set(cross ? [0.55, 0.05, 0.05] : [0.92, 0.16, 0.14], 3 * p);
+    }
+  }
+  if (spec.lines?.length) drawLines(spec.lines, toScreen, depth, color, W, H, depthSpan * 0.01, cutSide);
+  const pins = cutSide ? spec.pins?.filter((p) => cutSide(...p.at) <= 1e-6) : spec.pins;
+  if (pins?.length) drawPins(pins, toScreen, depth, color, W, H, depthSpan * 0.01);
 
   // Downsample.
   const out = new Uint8ClampedArray(spec.width * spec.height * 4);
@@ -240,7 +329,7 @@ function depthRange(depth: Float32Array): number {
 }
 
 /** Creases sharper than CREASE_DEG (where faces meet, as notes read them) and open edges, depth-tested against the opaque surfaces. */
-function drawEdges(layer: Layer, toScreen: (x: number, y: number, z: number) => Vec3, depth: Float32Array, color: Float32Array, W: number, H: number, bias: number, ink: RGB, alpha: number): void {
+function drawEdges(layer: Layer, toScreen: (x: number, y: number, z: number) => Vec3, depth: Float32Array, color: Float32Array, W: number, H: number, bias: number, ink: RGB, alpha: number, cutSide: ((x: number, y: number, z: number) => number) | null = null): void {
   const pos = layer.edgeSource?.positions ?? layer.positions;
   const idx = layer.edgeSource?.indices ?? layer.indices;
   const normals = triangleNormals({ positions: pos, indices: idx });
@@ -267,9 +356,13 @@ function drawEdges(layer: Layer, toScreen: (x: number, y: number, z: number) => 
     const a = Math.floor(key / nv), b = key % nv;
     const p0 = toScreen(pos[3 * a], pos[3 * a + 1], pos[3 * a + 2]);
     const p1 = toScreen(pos[3 * b], pos[3 * b + 1], pos[3 * b + 2]);
+    const c0 = cutSide ? cutSide(pos[3 * a], pos[3 * a + 1], pos[3 * a + 2]) : 0;
+    const c1 = cutSide ? cutSide(pos[3 * b], pos[3 * b + 1], pos[3 * b + 2]) : 0;
+    if (c0 > 0 && c1 > 0) continue;
     const steps = Math.ceil(Math.max(Math.abs(p1[0] - p0[0]), Math.abs(p1[1] - p0[1]))) + 1;
     for (let s = 0; s <= steps; s++) {
       const t = s / steps;
+      if (c0 + (c1 - c0) * t > 0) continue;
       const x = Math.round(p0[0] + (p1[0] - p0[0]) * t - 0.5);
       const y = Math.round(p0[1] + (p1[1] - p0[1]) * t - 0.5);
       const z = p0[2] + (p1[2] - p0[2]) * t;
@@ -285,7 +378,7 @@ function drawEdges(layer: Layer, toScreen: (x: number, y: number, z: number) => 
 }
 
 /** Lines in a dark casing, in supersampled pixels, tested against the opaque surfaces: a stretch behind a surface is drawn at under half strength. Each pass gathers how strongly every pixel is covered and blends once, so the overlapping stamps along a line don't add up. */
-function drawLines(lines: Line[], toScreen: (x: number, y: number, z: number) => Vec3, depth: Float32Array, color: Float32Array, W: number, H: number, bias: number): void {
+function drawLines(lines: Line[], toScreen: (x: number, y: number, z: number) => Vec3, depth: Float32Array, color: Float32Array, W: number, H: number, bias: number, cutSide: ((x: number, y: number, z: number) => number) | null = null): void {
   const ink: RGB = [0.11, 0.13, 0.16];
   const cover = new Float32Array(W * H);
   const which = new Int32Array(W * H);
@@ -306,9 +399,13 @@ function drawLines(lines: Line[], toScreen: (x: number, y: number, z: number) =>
       for (let i = 0; i + 1 < line.points.length; i++) {
         const p0 = toScreen(...line.points[i]);
         const p1 = toScreen(...line.points[i + 1]);
+        // A small margin, so a line lying on the cut (the section's outline) is kept.
+        const c0 = cutSide ? cutSide(...line.points[i]) - 1e-4 : 0;
+        const c1 = cutSide ? cutSide(...line.points[i + 1]) - 1e-4 : 0;
         const steps = Math.ceil(Math.hypot(p1[0] - p0[0], p1[1] - p0[1])) + 1;
         for (let s = 0; s <= steps; s++) {
           const t = s / steps;
+          if (c0 + (c1 - c0) * t > 0) continue;
           const x = p0[0] + (p1[0] - p0[0]) * t, y = p0[1] + (p1[1] - p0[1]) * t, z = p0[2] + (p1[2] - p0[2]) * t;
           const ix = Math.floor(x), iy = Math.floor(y);
           // Hidden only when the surface is clearly in front at every pixel around: an edge is where two faces meet, and one of them is always as near as the edge.
@@ -317,7 +414,8 @@ function drawLines(lines: Line[], toScreen: (x: number, y: number, z: number) =>
             const px = ix + dx, py = iy + dy;
             around = Math.min(around, px >= 0 && py >= 0 && px < W && py < H ? depth[py * W + px] : -Infinity);
           }
-          const a = z < around - bias ? 0.4 : 1;
+          const a = z < around - bias ? (line.behind === "hidden" ? 0 : 0.4) : 1;
+          if (a === 0) continue;
           stamp(x, y, pass === 0 ? 2.6 * SS : 1.6 * SS, pass === 0 ? 0.85 * a : a, li);
         }
       }
@@ -486,6 +584,10 @@ export function unionBounds(list: Bounds[]): Bounds {
     max[k] = Math.max(max[k], b.max[k]);
   }
   return { min, max };
+}
+
+function dot(a: ArrayLike<number>, b: ArrayLike<number>): number {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
 function cross(a: Vec3, b: Vec3): Vec3 {

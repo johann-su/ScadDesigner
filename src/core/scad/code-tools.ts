@@ -258,3 +258,23 @@ function splitLines(src: string): string[] {
   if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
   return lines.map((l) => (l.endsWith("\r") ? l.slice(0, -1) : l));
 }
+
+/** The source with only the top-level statement starting on `line` rendered: OpenSCAD's root modifier `!` in front of it, which keeps its own transforms — an assembly's part, in place. Null when no top-level statement starts there; topStatements lists the ones there are. */
+export function isolateStatement(src: string, line: number, parsed: ParsedScad = parseScad(src)): { src: string; snippet: string } | null {
+  const call = parsed.topCalls.find((c) => c.line === line);
+  if (!call) return null;
+  return { src: `${src.slice(0, call.start)}!${src.slice(call.start)}`, snippet: describeCall(src, call) };
+}
+
+/** The top-level statements a file makes geometry with: the parts isolateStatement can pick. */
+export function topStatements(src: string, parsed: ParsedScad = parseScad(src)): { line: number; snippet: string }[] {
+  return parsed.topCalls.map((c) => ({ line: c.line, snippet: describeCall(src, c) }));
+}
+
+/** A statement's head on one line, with the comment on the line above it when there is one ("union() — Leaf A: knuckles…"): the name a part usually has. */
+function describeCall(src: string, call: { start: number; argsEnd: number; line: number }): string {
+  const clip = (t: string, n: number) => (t.length > n ? `${t.slice(0, n)}…` : t);
+  const head = clip(src.slice(call.start, call.argsEnd).replace(/\s+/g, " ").trim(), 70);
+  const above = src.split("\n")[call.line - 2]?.match(/^\s*\/\/\s*(.+?)\s*$/)?.[1];
+  return above ? `${head} — ${clip(above, 60)}` : head;
+}

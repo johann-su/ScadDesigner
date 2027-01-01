@@ -24,6 +24,7 @@ Tools:
 - trace: what a line of code makes, or which line made the surface at a point.
 - open_target: the mesh to recreate or measure. place: "bed" stands it on Z=0 centred on X/Y, usually the frame to model in.
 - compare: how far the model is from the target, both ways: statistics, the worst parts by line, hotspots of missing or excess material with the code nearest each, and the volume difference.
+- clearance: the room between parts — the pieces of a print-in-place render, the model and the target, or an assembly's statements rendered on their own — with the smallest gap, overlaps, tight spots and their code. view { cut } cuts the picture open at a plane to see inside.
 - check_print: will it print as it stands (closed, fits the printer, nothing floating, enough on the bed, overhangs, thin walls), each problem with where it is and the code that made it. check_parameters: render across the customizer parameters (ends of ranges, options, switches, mixes) and say which values break it or do nothing.
 - note: close a note as done, or ask a question pinned at a point, without editing files yourself.
 - Code: read_file (with line numbers, a page at a time), outline (includes, parameters, modules, functions and what each file makes), search and find_symbol (a definition and its uses) read the project; edit_file (exact replacements of text you have read, all or none) and write_file (whole files) change it, each followed by OpenSCAD's quick check with the lines of any errors. The project is the .scad file rendered last and its folder, or the code passed as source. With file tools of your own you can edit the files directly instead.
@@ -238,15 +239,16 @@ export function createTools(engine: Engine, ws = new Workspace(engine), skills: 
       name: "view",
       title: "Picture of the model and target",
       description:
-        'A picture (PNG). model: "source" (each source call its own colour, legend maps colours to lines; the default, or "plain" when notes are shown), "plain", "deviation" (colour map on the model surface), "hidden". target: "ghost" (see-through orange), "solid", "deviation" (colour map on the target), "hidden". view: iso, top, bottom, front, back, left, right, or a direction [x,y,z] pointing from the part to the eye. focus zooms to a region, e.g. a hotspot\'s min/max, or to a note: {note: 3}, which shows that note alone. highlight_lines dims everything except what those lines of the main file make. notes: true pins every open note and question, notes: [3, 5] only those (done ones too, in grey); each is numbered as in the code, in its own colour at all its places (legend.notes gives it), with the face it is on tinted or the edge drawn in that colour; one behind the part is drawn faded.',
+        'A picture (PNG). model: "source" (each source call its own colour, legend maps colours to lines; the default, or "plain" when notes are shown), "plain", "deviation" (colour map on the model surface), "parts" (the parts the last clearance measured, each its own colour), "hidden". target: "ghost" (see-through orange), "solid", "deviation" (colour map on the target), "hidden". view: iso, top, bottom, front, back, left, right, or a direction [x,y,z] pointing from the part to the eye. focus zooms to a region, e.g. a hotspot\'s min/max, or to a note: {note: 3}, which shows that note alone. highlight_lines dims everything except what those lines of the main file make. notes: true pins every open note and question, notes: [3, 5] only those (done ones too, in grey); each is numbered as in the code, in its own colour at all its places (legend.notes gives it), with the face it is on tinted or the edge drawn in that colour; one behind the part is drawn faded.',
       inputSchema: obj({
         view: { description: "Named view or [x,y,z] direction towards the eye." },
-        model: { type: "string", enum: ["source", "plain", "deviation", "hidden"] },
+        model: { type: "string", enum: ["source", "plain", "deviation", "parts", "hidden"] },
         target: { type: "string", enum: ["ghost", "solid", "deviation", "hidden"] },
         focus: { type: "object", description: "{min:[x,y,z], max:[x,y,z]}, {center:[x,y,z], radius} or {note: n}." },
         highlight_lines: { type: "array", items: { type: "integer" } },
         notes: { description: "true: every open note and question; or a list of note numbers to show only those (done ones too, in grey). Each is pinned and what it is on is lit in its colour (a face tinted, an edge drawn as a line)." },
         issues: { type: "boolean", description: "Tint where the last check_print found problems: red errors, orange warnings, yellow minor ones." },
+        cut: { type: "object", description: 'Cut the picture open at a plane, to see inside interlocking parts and mechanisms: {axis: "x"|"y"|"z", at, keep: "below"|"above"} (default keep below: the side past at is cut away) or {origin: [x,y,z], normal: [x,y,z]} (the side the normal points to is cut away). Cut faces are hatched in each part\'s colour with the outline at the cut drawn over them; without a view it looks into the cut.' },
         width: { type: "integer" },
         height: { type: "integer" },
       }),
@@ -267,12 +269,13 @@ export function createTools(engine: Engine, ws = new Workspace(engine), skills: 
           }
           const { image: img, legend } = ws.view({
             view: view as never,
-            model: optEnum(args, "model", ["source", "plain", "deviation", "hidden"]),
+            model: optEnum(args, "model", ["source", "plain", "deviation", "parts", "hidden"]),
             target: optEnum(args, "target", ["ghost", "solid", "deviation", "hidden"]),
             focus: args.focus as never,
             highlight,
             notes: optNotes(args.notes),
             issues: args.issues === true,
+            cut: optCut(args.cut),
             width: optNumber(args, "width"),
             height: optNumber(args, "height"),
           });
@@ -397,6 +400,24 @@ export function createTools(engine: Engine, ws = new Workspace(engine), skills: 
             ...(optNumber(args, "min_wall") !== undefined ? { minWall: optNumber(args, "min_wall")! } : {}),
           };
           return [json(ws.checkPrint({ on: optEnum(args, "on", ["model", "target"]), settings }))];
+        }),
+    },
+    {
+      name: "clearance",
+      title: "Room between parts",
+      description:
+        "How much room there is between parts, for print-in-place mechanisms and parts that fit together: by default the separate pieces of the last render (a pin in its knuckle, a captive part); target: true the model against the target (a part made to fit a given one); parts: the lines of top-level statements of the main file, each rendered on its own in place (an assembly — rendered together, overlapping parts would merge). Per pair: the smallest gap and where, the overlap (extent, depth, volume) when they interfere, the spots tighter than min_gap with the code that made them, a verdict (interfere, will fuse under 0.1 mm, tight under min_gap, clear) and a view { cut, focus } that shows each spot cut open. min_gap defaults to 0.3 mm: print-in-place needs about 0.3–0.5 mm, a sliding fit 0.2–0.3 mm a side.",
+      inputSchema: obj({
+        parts: { type: "array", items: { type: "integer" }, description: "Lines of the main file where the top-level statements to measure start." },
+        target: { type: "boolean", description: "Measure the model against the target." },
+        min_gap: { type: "number", description: "The clearance the fit needs, mm (default 0.3)." },
+      }),
+      annotations: { readOnlyHint: true },
+      run: (args) =>
+        guard(async () => {
+          if (args.parts !== undefined && !(Array.isArray(args.parts) && args.parts.length >= 2 && args.parts.every((n) => Number.isInteger(n)))) throw new ToolError("parts must be two or more line numbers");
+          const project = args.parts !== undefined ? await session.current() : undefined;
+          return [json(await ws.clearance({ parts: args.parts as number[] | undefined, project, target: args.target === true, minGap: optNumber(args, "min_gap") }))];
         }),
     },
     {
@@ -591,6 +612,16 @@ function textEdits(v: unknown): TextEdit[] {
     if (replace_all !== undefined && typeof replace_all !== "boolean") throw new ToolError(`edit ${i + 1}: replace_all must be true or false`);
     return { oldText: old_text, newText: new_text, ...(replace_all ? { replaceAll: true } : {}) };
   });
+}
+
+function optCut(v: unknown): { axis: "x" | "y" | "z"; at: number; keep?: "below" | "above" } | { origin: Vec3; normal: Vec3 } | undefined {
+  if (v === undefined) return undefined;
+  const c = v as Record<string, unknown>;
+  if (typeof v === "object" && v !== null && (c.axis === "x" || c.axis === "y" || c.axis === "z") && typeof c.at === "number" && Number.isFinite(c.at) && (c.keep === undefined || c.keep === "below" || c.keep === "above")) {
+    return { axis: c.axis, at: c.at, ...(c.keep ? { keep: c.keep as "below" | "above" } : {}) };
+  }
+  if (typeof v === "object" && v !== null && isVec3(c.origin) && isVec3(c.normal)) return { origin: c.origin, normal: c.normal };
+  throw new ToolError('cut must be {axis: "x"|"y"|"z", at, keep?: "below"|"above"} or {origin: [x, y, z], normal: [x, y, z]}');
 }
 
 function optNotes(v: unknown): boolean | number[] | undefined {

@@ -11,12 +11,14 @@ import { axisPlane, frameFor, sectionMesh, simplifyToCount, type Section, type S
 import { sectionToScad } from "@/core/analysis/section-scad";
 import { deviationColor, MODEL_COLOR, noteColor, rgbHex, TARGET_COLOR, tagColor, type RGB } from "@/core/colormap";
 import { plotLoops, renderLayers, unionBounds, type Layer, type Line, type Pin, type ViewName } from "@/core/raster/raster";
-import { growFace, meshAdjacency, type MeshAdjacency } from "@/core/analysis/feature";
+import { connectedPieces, growFace, meshAdjacency, type MeshAdjacency } from "@/core/analysis/feature";
 import { meshTopology, nearestEdge, type MeshTopology } from "@/core/analysis/topology";
 import { describeAt, notePins, placeNote, type NoteModel, type PlaceContext, type PlacedNote } from "@/core/analysis/place-notes";
 import { wallAt } from "@/core/analysis/measure";
 import { checkPrintability, type PrintIssue, type PrintSettings } from "@/core/analysis/printability";
 import { parameterVariants } from "./param-check";
+import { clearanceBetween, splitPieces, type Clearance } from "@/core/analysis/clearance";
+import { isolateStatement, topStatements } from "@/core/scad/code-tools";
 import { collectNotes, type Note, type NoteElement, type NoteProblem } from "@/core/scad/notes";
 import { closeNote, insertNoteAbove, insertTargetNote, nextNoteId } from "@/core/scad/note-edit";
 
@@ -93,6 +95,8 @@ export class Workspace {
   private placedAll: PlacedNote[] = [];
   /** The last printability check, for view to show where its problems are. */
   private lastPrint: { on: "model" | "target"; mesh: Mesh; issues: PrintIssue[] } | null = null;
+  /** The parts the last clearance measured, for view { model: "parts" }, and the render they were measured on. */
+  private lastParts: { parts: { label: string; mesh: Mesh }[]; render: Mesh | null } | null = null;
   /** The sources the notes were read from and the notes themselves, for note edits. */
   private noteSource: { project: Project; output: RenderOutput; list: Note[]; edited?: boolean } | null = null;
   private seenNotes = new Set<string>();
@@ -285,7 +289,8 @@ export class Workspace {
 
   view(opts: {
     view?: ViewName | Vec3;
-    model?: "source" | "plain" | "deviation" | "hidden";
+    /** parts: the parts the last clearance measured, each in its own colour (an assembly's statements rendered on their own, where the render merges them). */
+    model?: "source" | "plain" | "deviation" | "parts" | "hidden";
     target?: "ghost" | "solid" | "deviation" | "hidden";
     width?: number;
     height?: number;
@@ -295,6 +300,8 @@ export class Workspace {
     notes?: boolean | number[];
     /** Tint where the last printability check found problems: red for errors, orange for warnings, yellow for minor ones. */
     issues?: boolean;
+    /** Cut the picture open at a plane: an axis cut (keep "below" — the default — or "above" the coordinate), or any plane by a point and a normal, cutting away the side the normal points to. Cut faces are hatched in each part's colour, with the outline at the cut drawn over them. */
+    cut?: { axis: "x" | "y" | "z"; at: number; keep?: "below" | "above" } | { origin: Vec3; normal: Vec3 };
   }): { image: ToolImage; legend: unknown } {
     const layers: Layer[] = [];
     const legend: Record<string, unknown> = {};
@@ -303,18 +310,32 @@ export class Workspace {
     if (opts.issues) legend.issues = this.litIssues(lit);
     // With notes or problems shown the model is grey unless asked otherwise, so their colours stand out from the per-line ones.
     const modelMode = opts.model ?? (this.model ? (shown.length || opts.issues ? "plain" : "source") : "hidden");
-    const targetMode = opts.target ?? (this.target ? (this.model ? "ghost" : "solid") : "hidden");
+    const targetMode = opts.target ?? (this.target && modelMode !== "parts" ? (this.model ? "ghost" : "solid") : "hidden");
     const range = this.tolerance * 5;
     const fitList: Bounds[] = [];
 
-    if (modelMode !== "hidden") {
+    const partOutlines: { mesh: Mesh; color: RGB }[] = [];
+    if (modelMode === "parts") {
+      if (!this.lastParts) throw new WorkspaceError("No parts to show: model \"parts\" shows the parts the last clearance measured.");
+      const { parts, render } = this.lastParts;
+      parts.forEach((p, i) => {
+        const color = PIECE_COLORS[i % PIECE_COLORS.length];
+        fitList.push(bounds(p.mesh));
+        layers.push({ positions: p.mesh.positions, indices: p.mesh.indices, color, edges: true });
+        partOutlines.push({ mesh: p.mesh, color: [0.55 + 0.45 * color[0], 0.55 + 0.45 * color[1], 0.55 + 0.45 * color[2]] });
+      });
+      legend.model = {
+        parts: parts.map((p, i) => ({ color: rgbHex(PIECE_COLORS[i % PIECE_COLORS.length]), part: p.label })),
+        ...(render && this.model?.output.mesh !== render ? { stale: "measured before the last render: run clearance again" } : {}),
+      };
+    } else if (modelMode !== "hidden") {
       const model = this.requireModel();
       const mesh = model.output.mesh!;
       fitList.push(bounds(mesh));
       if (modelMode === "deviation") {
         const target = this.requireTarget();
         const field = deviationField(mesh, (target.query ??= new SurfaceQuery(target.mesh)), -1, this.mapEdge(), 250_000);
-        layers.push({ positions: field.positions, indices: field.indices, vertexColors: colorsFor(field.values, this.tolerance, range), edges: true, edgeSource: mesh, ...tintFor(lit.model, lit.colors, field.sourceTri) });
+        layers.push({ positions: field.positions, indices: field.indices, vertexColors: colorsFor(field.values, this.tolerance, range), edges: true, edgeSource: mesh, ...(opts.cut ? { capColors: capColorsFor(mesh, (model.adjacency ??= meshAdjacency(mesh)), null, field.sourceTri) } : {}), ...tintFor(lit.model, lit.colors, field.sourceTri) });
       } else {
         const tags = model.output.triTags!;
         const highlight = new Set(opts.highlight ?? []);
@@ -324,7 +345,8 @@ export class Workspace {
           const dim = highlight.size > 0 && !highlight.has(tag);
           tri.set(dim ? [c[0] * 0.35 + 0.6, c[1] * 0.35 + 0.6, c[2] * 0.35 + 0.6] : c, 3 * f);
         });
-        layers.push({ positions: mesh.positions, indices: mesh.indices, triColors: tri, edges: true, ...tintFor(lit.model, lit.colors) });
+        const caps = opts.cut ? { capColors: capColorsFor(mesh, (model.adjacency ??= meshAdjacency(mesh)), modelMode === "source" ? (f) => tagColor(tags[f]) : null) } : {};
+        layers.push({ positions: mesh.positions, indices: mesh.indices, triColors: tri, edges: true, ...caps, ...tintFor(lit.model, lit.colors) });
         if (modelMode === "source") {
           legend.model = this.partsOf(model.output)
             .slice(0, 24)
@@ -338,7 +360,7 @@ export class Workspace {
       if (targetMode === "deviation") {
         const model = this.requireModel();
         const field = deviationField(target.mesh, (model.query ??= new SurfaceQuery(model.output.mesh!)), 1, this.mapEdge(), 250_000);
-        layers.push({ positions: field.positions, indices: field.indices, vertexColors: colorsFor(field.values, this.tolerance, range), edges: true, edgeSource: target.mesh, ...tintFor(lit.target, lit.colors, field.sourceTri) });
+        layers.push({ positions: field.positions, indices: field.indices, vertexColors: colorsFor(field.values, this.tolerance, range), edges: true, edgeSource: target.mesh, ...(opts.cut ? { capColors: capColorsFor(target.mesh, (target.adjacency ??= meshAdjacency(target.mesh)), () => TARGET_COLOR, field.sourceTri) } : {}), ...tintFor(lit.target, lit.colors, field.sourceTri) });
       } else {
         layers.push({ positions: target.mesh.positions, indices: target.mesh.indices, color: TARGET_COLOR, ...(targetMode === "ghost" ? { opacity: 0.32 } : { edges: true }), ...tintFor(lit.target, lit.colors) });
         legend.target = targetMode === "ghost" ? "orange, see-through" : "orange";
@@ -395,7 +417,46 @@ export class Workspace {
     }
     const width = clampInt(opts.width ?? 900, 64, 2000);
     const height = clampInt(opts.height ?? 700, 64, 2000);
-    const img = renderLayers(layers, { view: opts.view ?? "iso", width, height, fit, pins, lines: lit.lines });
+    let clip: { normal: Vec3; offset: number; overlaps?: Vec3[][][] } | undefined;
+    let view = opts.view ?? "iso";
+    const lines = [...lit.lines];
+    if (opts.cut) {
+      const plane = cutPlane(opts.cut);
+      clip = { normal: plane.normal, offset: plane.normal[0] * plane.origin[0] + plane.normal[1] * plane.origin[1] + plane.normal[2] * plane.origin[2] };
+      // The outline at the cut, exact, over the hatched faces: white on the model, orange on the target.
+      const frame = frameFor({ origin: plane.origin, normal: plane.normal });
+      const outline = (mesh: Mesh, color: RGB) => {
+        const closed: Vec3[][] = [];
+        for (const loop of sectionMesh(mesh, frame).loops) {
+          const pts = loop.points.map(([u, v]) => [0, 1, 2].map((d) => frame.origin[d] + u * frame.u[d] + v * frame.v[d]) as Vec3);
+          if (loop.closed && pts.length) closed.push([...pts]);
+          if (loop.closed && pts.length) pts.push(pts[0]);
+          lines.push({ points: pts, color, behind: "hidden" });
+        }
+        return closed;
+      };
+      if (modelMode === "parts") {
+        const sections = partOutlines.map((p) => outline(p.mesh, p.color));
+        clip.overlaps = sections;
+      }
+      else if (modelMode !== "hidden") outline(this.model!.output.mesh!, [0.97, 0.97, 0.98]);
+      if (targetMode !== "hidden") outline(this.target!.mesh, TARGET_COLOR);
+      // Looking into the cut from the side cut away, a little from above and in front, unless told otherwise.
+      if (!opts.view) view = normalize3([plane.normal[0] + 0.3, plane.normal[1] - 0.38, plane.normal[2] + 0.25]);
+      // Frame what is left of an axis cut.
+      if (!opts.focus && "axis" in opts.cut) {
+        const d = "xyz".indexOf(opts.cut.axis);
+        const keepBelow = (opts.cut.keep ?? "below") === "below";
+        fit = { min: [...fit.min] as Vec3, max: [...fit.max] as Vec3 };
+        if (keepBelow) fit.max[d] = Math.max(fit.min[d], Math.min(fit.max[d], opts.cut.at));
+        else fit.min[d] = Math.min(fit.max[d], Math.max(fit.min[d], opts.cut.at));
+      }
+      legend.cut = {
+        removed: "axis" in opts.cut ? `${opts.cut.axis} ${(opts.cut.keep ?? "below") === "below" ? ">" : "<"} ${opts.cut.at}` : `the side the normal [${roundVec(plane.normal).join(", ")}] points to from [${roundVec(plane.origin).join(", ")}]`,
+        faces: modelMode === "parts" ? "cut faces hatched in each part's colour, with its outline at the cut in a lighter shade: where two parts overlap at the cut, red and cross-hatched" : "cut faces hatched, one colour per solid piece (its main colour); the lines on them are the outline at the cut (white: model, orange: target)",
+      };
+    }
+    const img = renderLayers(layers, { view, width, height, fit, pins, lines, ...(clip ? { clip } : {}) });
     return { image: { png: encodePng(img.width, img.height, img.rgba), width, height }, legend };
   }
 
@@ -657,6 +718,94 @@ export class Workspace {
     };
   }
 
+  /**
+   * The room between parts: the pieces of the last render (a print-in-place mechanism), the model and the target (a part made to fit a given one), or the top-level statements on `parts` lines of the main file, each rendered on its own in place (an assembly — a union would merge parts that overlap). Per pair: the smallest gap and where, the overlap if they interfere, the spots tighter than minGap with the code that made them, and a cut view to look at each.
+   */
+  async clearance(opts: { parts?: number[]; project?: Project; target?: boolean; minGap?: number; signal?: AbortSignal } = {}) {
+    const minGap = opts.minGap ?? 0.3;
+    type Part = { label: string; mesh: Mesh; codeAt: (tri: number) => ReturnType<Workspace["siteRef"]> | null };
+    const partsOf = async (): Promise<{ between: string; parts: Part[] }> => {
+      if (opts.parts?.length) {
+        const project = opts.project ?? this.model?.project;
+        if (!project) throw new WorkspaceError("Render first: parts are statements of the main file.");
+        const src = project.files[project.main];
+        const parts: Part[] = [];
+        for (const line of opts.parts) {
+          const iso = isolateStatement(src, line);
+          if (!iso) throw new WorkspaceError(`No top-level statement starts on line ${line}. Parts there are: ${topStatements(src).map((t) => `${t.line} (${t.snippet})`).join(", ") || "none"}.`);
+          const out = await renderProject(this.engine, { ...project, files: { ...project.files, [project.main]: iso.src } }, { signal: opts.signal });
+          if (!out.ok || !out.mesh?.indices.length) throw new WorkspaceError(`Line ${line} (${iso.snippet}) renders nothing on its own: ${out.diagnostics.filter((d) => d.severity === "error").map((d) => d.message).join("; ") || "no geometry"}.`);
+          parts.push({ label: `line ${line}: ${iso.snippet}`, mesh: out.mesh, codeAt: (f) => (out.triTags?.[f] ? this.siteRef(out.triTags[f], out) : null) });
+        }
+        return { between: `the statements on lines ${opts.parts.join(", ")}, each rendered on its own`, parts };
+      }
+      const model = this.requireModel();
+      const mesh = model.output.mesh!;
+      const tags = model.output.triTags!;
+      const codeOfTri = (f: number) => (tags[f] ? this.siteRef(tags[f]) : null);
+      if (opts.target) {
+        const target = this.requireTarget();
+        return { between: "the model and the target", parts: [{ label: "the model", mesh, codeAt: codeOfTri }, { label: "the target", mesh: target.mesh, codeAt: () => null }] };
+      }
+      const pieces = splitPieces(mesh, (model.adjacency ??= meshAdjacency(mesh)));
+      if (pieces.length < 2) throw new WorkspaceError(`The render is one piece. To measure the room between parts, give parts (the lines of the top-level statements to render on their own${this.model ? `: ${topStatements(model.project.files[model.project.main]).map((t) => t.line).join(", ")}` : ""}) or target: true (the model against the target).`);
+      const parts = pieces.map((p, i) => {
+        const count = new Map<number, number>();
+        for (const f of p.tris) if (tags[f]) count.set(tags[f], (count.get(tags[f]) ?? 0) + 1);
+        const top = [...count.entries()].sort((x, y) => y[1] - x[1])[0];
+        const ref = top ? this.siteRef(top[0]) : null;
+        return { label: `piece ${i + 1}${ref && "line" in ref ? ` (line ${ref.line}: ${ref.call})` : ""}`, mesh: p.mesh, codeAt: (f: number) => codeOfTri(p.tris[f]) };
+      });
+      return { between: `the ${pieces.length} separate pieces of the render`, parts };
+    };
+    const { between, parts } = await partsOf();
+    this.lastParts = { parts: parts.map((p) => ({ label: p.label, mesh: p.mesh })), render: this.model?.output.mesh ?? null };
+    const boxes = parts.map((p) => bounds(p.mesh));
+    const pairs: ({ a: string; b: string; verdict: string } & Record<string, unknown>)[] = [];
+    let apart = 0;
+    for (let i = 0; i < parts.length; i++) {
+      for (let j = i + 1; j < parts.length; j++) {
+        // Parts further apart than a fit could matter are only counted.
+        const [a, b] = [boxes[i], boxes[j]];
+        const gapBox = Math.max(0, ...[0, 1, 2].map((d) => Math.max(a.min[d] - b.max[d], b.min[d] - a.max[d])));
+        if (gapBox > Math.max(5, 10 * minGap)) {
+          apart++;
+          continue;
+        }
+        const c: Clearance = clearanceBetween(parts[i].mesh, parts[j].mesh, { minGap });
+        const verdict = c.overlap && (c.overlap.depth > 0.01 || (c.overlap.volume ?? 0) > 0.01) ? "interfere" : c.closest < 0.1 ? "will fuse" : c.closest < minGap ? "tight" : "clear";
+        const spot = c.overlap ? c.overlap.at : c.at;
+        const dir: Vec3 = c.overlap ? [1, 0, 0] : [c.to[0] - c.at[0], c.to[1] - c.at[1], c.to[2] - c.at[2]];
+        pairs.push({
+          a: parts[i].label,
+          b: parts[j].label,
+          verdict,
+          closest: c.closest,
+          at: c.at,
+          to: c.to,
+          ...(c.overlap ? { overlap: c.overlap } : {}),
+          ...(c.tight.length
+            ? {
+                tight: c.tight.slice(0, 5).map((t) => {
+                  const code = parts[i].codeAt(t.tri);
+                  return { gap: t.gap, at: t.at, to: t.to, min: t.min, max: t.max, area: t.area, ...(code ? { code } : {}), view: viewThrough(t.at, [t.to[0] - t.at[0], t.to[1] - t.at[1], t.to[2] - t.at[2]], Math.max(3, 20 * t.gap)) };
+                }),
+              }
+            : {}),
+          view: viewThrough(spot, dir, Math.max(4, 25 * Math.max(c.closest, c.overlap?.depth ?? 0))),
+        });
+      }
+    }
+    const worst = ["interfere", "will fuse", "tight", "clear"].find((v) => pairs.some((p) => p.verdict === v));
+    return {
+      between,
+      minGap,
+      summary: pairs.length === 0 ? "No parts are near each other." : `${pairs.length} pair${pairs.length === 1 ? "" : "s"} near each other: ${["interfere", "will fuse", "tight", "clear"].filter((v) => pairs.some((p) => p.verdict === v)).map((v) => `${pairs.filter((p) => p.verdict === v).length} ${v}`).join(", ")}.${worst === "clear" ? "" : " Each comes with a cut view to look at it."}`,
+      pairs,
+      ...(apart ? { apart: `${apart} pair${apart === 1 ? "" : "s"} further apart than a fit matters` } : {}),
+    };
+  }
+
   /** A change to the notes in the code, as the new text of the file it is in — nothing is written here. done closes an open note or question, adding what was done; ask puts a new question (with the next free number) above the code that made the surface at a point, or at the top of the main file for one on the target. */
   noteEdit(opts: { action: "done"; id: number; text: string } | { action: "ask"; text: string; at: Vec3; on?: "model" | "target"; element?: NoteElement }): { file: string; before: string; after: string; id: number; comment: string } {
     const src = this.noteSource;
@@ -791,6 +940,61 @@ function dedupe(issues: PrintIssue[]): PrintIssue[] {
 
 function colorOfNote(n: PlacedNote): RGB {
   return n.kind === "done" ? DONE_GREY : noteColor(n.id);
+}
+
+/** Distinct colours for the cut faces of pieces whose surfaces give none (a plain or colour-mapped model). */
+const PIECE_COLORS: RGB[] = [[0.55, 0.63, 0.8], [0.84, 0.72, 0.42], [0.52, 0.76, 0.58], [0.84, 0.54, 0.6], [0.66, 0.58, 0.82], [0.48, 0.76, 0.8]];
+
+/** The colour of the cut face of each solid piece, per triangle of the layer (through `sourceTri` for a refined one): the piece's most common surface colour by area, or a colour of its own. */
+function capColorsFor(mesh: Mesh, adjacency: MeshAdjacency, colorOf: ((f: number) => RGB) | null, sourceTri?: Uint32Array): Float32Array {
+  const all = Array.from({ length: mesh.indices.length / 3 }, (_, f) => f);
+  const perTri = new Float32Array(all.length * 3);
+  connectedPieces(adjacency, all).forEach((tris, i) => {
+    let color = PIECE_COLORS[i % PIECE_COLORS.length];
+    if (colorOf) {
+      const weight = new Map<string, { c: RGB; w: number }>();
+      for (const f of tris) {
+        const c = colorOf(f);
+        const k = c.join();
+        const e = weight.get(k) ?? { c, w: 0 };
+        e.w += adjacency.areas[f];
+        weight.set(k, e);
+      }
+      color = [...weight.values()].reduce((x, y) => (y.w > x.w ? y : x)).c;
+    }
+    for (const f of tris) perTri.set(color, 3 * f);
+  });
+  if (!sourceTri) return perTri;
+  const out = new Float32Array(sourceTri.length * 3);
+  sourceTri.forEach((f, i) => out.set(perTri.subarray(3 * f, 3 * f + 3), 3 * i));
+  return out;
+}
+
+/** A view to look at a spot between two parts: cut through it along the axis most across the gap (so the cut shows the gap), zoomed round it. */
+function viewThrough(at: Vec3, gapDir: Vec3, radius: number): { model: "parts"; cut: { axis: "x" | "y" | "z"; at: number }; focus: { center: Vec3; radius: number } } {
+  const len = Math.hypot(...gapDir) || 1;
+  const across = [0, 1, 2].reduce((best, d) => (Math.abs(gapDir[d]) / len < Math.abs(gapDir[best]) / len ? d : best), 0);
+  return { model: "parts", cut: { axis: "xyz"[across] as "x" | "y" | "z", at: Math.round(at[across] * 1000) / 1000 }, focus: { center: at, radius: Math.round(radius * 10) / 10 } };
+}
+
+/** A cut as a plane: a point on it and the normal pointing to the side that is cut away. */
+function cutPlane(cut: { axis: "x" | "y" | "z"; at: number; keep?: "below" | "above" } | { origin: Vec3; normal: Vec3 }): { origin: Vec3; normal: Vec3 } {
+  if ("axis" in cut) {
+    const d = "xyz".indexOf(cut.axis);
+    const normal: Vec3 = [0, 0, 0];
+    normal[d] = (cut.keep ?? "below") === "below" ? 1 : -1;
+    const origin: Vec3 = [0, 0, 0];
+    origin[d] = cut.at;
+    return { origin, normal };
+  }
+  const len = Math.hypot(...cut.normal);
+  if (!(len > 0)) throw new WorkspaceError("The cut's normal must not be [0, 0, 0].");
+  return { origin: cut.origin, normal: cut.normal.map((v) => v / len) as Vec3 };
+}
+
+function normalize3(v: Vec3): Vec3 {
+  const l = Math.hypot(...v) || 1;
+  return [v[0] / l, v[1] / l, v[2] / l];
 }
 
 /** A layer's tint from a per-triangle mask of the mesh, mapped onto a refined colour-map mesh by `sourceTri` when given. */

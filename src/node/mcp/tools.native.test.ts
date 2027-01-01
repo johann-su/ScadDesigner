@@ -632,3 +632,63 @@ if (rounded) translate([width, 10, 0]) cylinder(d = 20, h = t, $fn = 48);
   // The last render is untouched.
   assert.equal(data(await tool("status")).lastRender.triangles, before);
 });
+
+const HINGE = `$fn = 64;
+difference() {
+  cube([20, 20, 20], center = true);
+  cylinder(r = 5.35, h = 30, center = true);
+}
+cylinder(r = 5, h = 24, center = true);
+`;
+
+test("clearance measures a print-in-place pin in its hole, names the tight spot's code, and gives a cut view of it", { skip, timeout: 120_000 }, async () => {
+  const { tool, data } = session();
+  data(await tool("render", { source: HINGE }));
+  const loose = data(await tool("clearance", {}));
+  assert.match(loose.between, /2 separate pieces/);
+  const pair = loose.pairs[0];
+  assert.equal(pair.verdict, "clear");
+  assert.ok(pair.closest > 0.3 && pair.closest <= 0.35, String(pair.closest));
+  const tight = data(await tool("clearance", { min_gap: 0.5 })).pairs[0];
+  assert.equal(tight.verdict, "tight");
+  // The hole's wall was cut by the cylinder on line 4, or it is the pin of line 6: the code where the gap is smallest, not the cube round it.
+  assert.ok(tight.tight.length >= 1 && tight.tight[0].code && [4, 6].includes(tight.tight[0].code.line), JSON.stringify(tight.tight[0]));
+  // The rim round the hole, where the gap opens out over the flat face, is part of that spot, not specks of its own.
+  assert.equal(tight.tight.length, 1, JSON.stringify(tight.tight.map((t: { area: number }) => t.area)));
+  // The suggested view cuts across the gap; drawn, it says what was cut away.
+  const v = data(await tool("view", tight.view)).legend;
+  assert.match(v.cut.removed, /^[xyz] > /);
+});
+
+test("clearance finds parts of an assembly that interfere, each rendered on its own; and a model that fits a target", { skip, timeout: 120_000 }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scad-designer-test-"));
+  const main = join(dir, "assembly.scad");
+  await writeFile(main, "cube([20, 20, 5]);\ntranslate([0, 0, 4]) cube([20, 20, 5]);\n");
+  const { tool, data } = session();
+  data(await tool("render", { path: main }));
+  const r = data(await tool("clearance", { parts: [1, 2] }));
+  assert.match(r.between, /lines 1, 2, each rendered on its own/);
+  assert.equal(r.pairs[0].verdict, "interfere");
+  assert.ok(r.pairs[0].overlap.volume > 380 && r.pairs[0].overlap.volume < 420, String(r.pairs[0].overlap.volume));
+  assert.match(String(await tool("clearance", { parts: [1, 3] }).catch((e: Error) => e.message)), /No top-level statement starts on line 3\. Parts there are: 1 \(cube/);
+  // A lid over a box given as a mesh: 0.2 mm all round.
+  const box = await renderProject(engine, { files: { "b.scad": "difference() { cube([30, 30, 20]); translate([2, 2, 2]) cube([26, 26, 30]); }" }, main: "b.scad" }, { trace: false });
+  await writeFile(join(dir, "box.stl"), writeBinaryStl(box.mesh!));
+  data(await tool("open_target", { path: join(dir, "box.stl") }));
+  data(await tool("render", { source: "difference() { translate([-2.2, -2.2, 15]) cube([34.4, 34.4, 7.2]); translate([-0.2, -0.2, 14]) cube([30.4, 30.4, 7]); }" }));
+  const fit = data(await tool("clearance", { target: true, min_gap: 0.3 })).pairs[0];
+  assert.deepEqual([fit.a, fit.b], ["the model", "the target"]);
+  assert.ok(Math.abs(fit.closest - 0.2) < 0.02, String(fit.closest));
+  assert.equal(fit.verdict, "tight");
+});
+
+test("view cuts the picture open at a plane, by axis or by point and normal, and frames what is left", { skip, timeout: 120_000 }, async () => {
+  const { tool, data } = session();
+  data(await tool("render", { source: HINGE }));
+  const byAxis = data(await tool("view", { cut: { axis: "y", at: 0 } })).legend;
+  assert.equal(byAxis.cut.removed, "y > 0");
+  assert.match(byAxis.cut.faces, /hatched, one colour per solid piece/);
+  assert.equal(data(await tool("view", { cut: { axis: "z", at: 2, keep: "above" } })).legend.cut.removed, "z < 2");
+  assert.match(data(await tool("view", { cut: { origin: [0, 0, 0], normal: [1, 1, 0] } })).legend.cut.removed, /normal \[0\.707, 0\.707, 0\] points to/);
+  assert.match(String(await tool("view", { cut: { axis: "w", at: 0 } }).catch((e: Error) => e.message)), /cut must be/);
+});
