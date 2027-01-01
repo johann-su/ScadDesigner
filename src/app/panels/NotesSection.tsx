@@ -6,7 +6,7 @@ import { clearDoneNotes, deleteNote, focusNote, markNoteDone, noteKind as kindOf
 import type { PlacedNote } from "@/core/analysis/place-notes";
 
 function where(n: PlacedNote): string {
-  const on = n.surface ? n.surface.summary : n.on === "target" ? "the target" : "";
+  const on = n.edge ? `edge: ${n.edge.summary}` : n.corner ? n.corner.summary : n.surface ? n.surface.summary : n.on === "target" ? "the target" : "";
   const code = n.code ? `line ${n.code.line}` : "";
   return [n.kind === "ask" && !n.answer ? "waiting for your answer" : "", on, code].filter(Boolean).join(" · ");
 }

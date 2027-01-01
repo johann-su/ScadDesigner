@@ -2,6 +2,7 @@
 
 import { bounds as meshBounds, triangleNormals, type Bounds } from "@/core/mesh/mesh";
 import type { RGB } from "@/core/colormap";
+import { CREASE_DEG } from "@/core/analysis/feature";
 
 export type Vec3 = [number, number, number];
 export type ViewName = "iso" | "top" | "bottom" | "front" | "back" | "left" | "right";
@@ -221,7 +222,7 @@ function depthRange(depth: Float32Array): number {
   return hi > lo ? hi - lo : 1;
 }
 
-/** Creases sharper than ~35° and open edges, depth-tested against the opaque surfaces. */
+/** Creases sharper than CREASE_DEG (where faces meet, as notes read them) and open edges, depth-tested against the opaque surfaces. */
 function drawEdges(layer: Layer, toScreen: (x: number, y: number, z: number) => Vec3, depth: Float32Array, color: Float32Array, W: number, H: number, bias: number, ink: RGB, alpha: number): void {
   const pos = layer.edgeSource?.positions ?? layer.positions;
   const idx = layer.edgeSource?.indices ?? layer.indices;
@@ -237,7 +238,7 @@ function drawEdges(layer: Layer, toScreen: (x: number, y: number, z: number) => 
       else faces.set(key, [f]);
     }
   }
-  const cosLimit = Math.cos((35 * Math.PI) / 180);
+  const cosLimit = Math.cos((CREASE_DEG * Math.PI) / 180);
   for (const [key, list] of faces) {
     let feature = list.length !== 2;
     if (!feature) {

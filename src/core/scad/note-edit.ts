@@ -1,19 +1,23 @@
 // Writing notes into the source: a new note next to the code that made the face clicked (or at the top of the file, for a note on the target), and the edits the notes list makes — done, reopened, answered, removed. Each takes the source the notes were read from and returns the new source; everything else stays as it was, and a new note reads back (notes.ts) as about the code it was written for.
 
 import type { CallSite } from "./parse";
-import { collectNotes, type Note, type NoteKind, type SourceNote, type Vec3 } from "./notes";
+import { collectNotes, type Note, type NoteElement, type NoteKind, type SourceNote, type Vec3 } from "./notes";
 
 export interface NoteFields {
   kind: NoteKind;
   id: number | null;
   onTarget?: boolean;
+  /** Face unless said. */
+  element?: NoteElement;
   at?: Vec3 | null;
   text: string;
 }
 
 /** A note as a comment: `// @note 3 at [x, y, z]: text`, or a block comment where the text runs over several lines or code follows on the line. `indent` goes in front of a block comment's later lines. */
 export function formatNote(n: NoteFields, block = false, indent = ""): string {
-  const head = [`@${n.kind}`, n.id !== null ? String(n.id) : "", n.onTarget ? "on target" : "", n.at ? `at [${n.at.map(num).join(", ")}]` : ""].filter(Boolean).join(" ");
+  const element = n.element && n.element !== "face" ? n.element : "";
+  const on = n.onTarget ? `on target${element ? ` ${element}` : ""}` : element ? `on ${element}` : "";
+  const head = [`@${n.kind}`, n.id !== null ? String(n.id) : "", on, n.at ? `at [${n.at.map(num).join(", ")}]` : ""].filter(Boolean).join(" ");
   const lines = n.text.trim().split(/\r?\n/).map((l) => l.trim());
   const text = lines.join("\n");
   if (!block && lines.length <= 1) return text ? `// ${head}: ${text}` : `// ${head}`;

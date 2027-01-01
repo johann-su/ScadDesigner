@@ -187,3 +187,51 @@ test("notes in the code come back from render placed on the geometry, and new on
   assert.equal(failed.ok, false);
   assert.match(failed.notes.open[0].warning, /render failed/);
 });
+
+const ON_EDGES = `difference() {
+  cube([40, 20, 6]);
+  // @note 1 on edge at [34, 10, 6]: chamfer this rim 0.5 mm
+  translate([30, 10, -1]) cylinder(d = 8, h = 8, $fn = 64);
+}
+translate([0, 0, 6]) cube([6, 20, 14]); // @note 2 on corner at [6, 20, 20]: round this corner
+// @note 4 on target edge at [40, 0, 3]: keep this edge sharp
+// @note 3 on edge: which one?
+`;
+
+test("notes on edges and corners are pinned on the nearest one, with the faces that meet there and their code", { skip, timeout: 120_000 }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scad-designer-test-"));
+  const scad = join(dir, "part.scad");
+  await writeFile(scad, ON_EDGES);
+  const lineOf = (text: string) => ON_EDGES.split("\n").findIndex((l) => l.includes(text)) + 1;
+  const { tool, data } = session();
+  data(await tool("open_target", { path: await targetFile(dir) }));
+  const { notes } = data(await tool("render", { path: scad }));
+  const byId = (id: number) => notes.open.find((n: { id: number }) => n.id === id);
+  type Side = { summary: string; code?: { line: number; call: string } };
+
+  // The bore's rim: a round edge between the hole and the plate's top, each with its line.
+  const rim = byId(1);
+  assert.equal(rim.element, "edge");
+  assert.equal(rim.surface, undefined);
+  assert.ok(rim.edge.kind === "circle" && Math.abs(rim.edge.diameter - 8) < 0.01 && Math.abs(rim.edge.center[2] - 6) < 0.01, rim.edge.summary);
+  assert.ok(Math.hypot(rim.pin[0] - 34, rim.pin[1] - 10, rim.pin[2] - 6) < 0.05, String(rim.pin));
+  const sides = rim.edge.faces as Side[];
+  assert.deepEqual(sides.map((f) => f.code?.line).sort(), [lineOf("cube([40, 20, 6])"), lineOf("cylinder(d = 8")].sort());
+  assert.ok(sides.some((f) => f.summary.startsWith("hole Ø8")) && sides.some((f) => f.summary.startsWith("flat face facing +Z")));
+  assert.equal(rim.warning, undefined);
+
+  // The wall's top corner, from a note at the end of the wall's line.
+  const corner = byId(2);
+  assert.equal(corner.element, "corner");
+  assert.deepEqual(corner.corner.point, [6, 20, 20]);
+  assert.equal(corner.corner.faces.length, 3);
+  assert.ok((corner.corner.faces as Side[]).every((f) => f.code?.line === lineOf("cube([6, 20, 14])")));
+
+  // On the target: its vertical edge, with the model code nearest.
+  const sharp = byId(4);
+  assert.ok(sharp.on === "target" && sharp.edge.kind === "line" && Math.abs(sharp.edge.length - 6) < 0.01, sharp.edge?.summary);
+  assert.ok((sharp.edge.faces as Side[]).every((f) => f.code === undefined));
+
+  // Without a point there is no telling which edge.
+  assert.match(byId(3).warning, /needs at \[x, y, z\] to say which/);
+});

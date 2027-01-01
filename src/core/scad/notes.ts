@@ -4,7 +4,7 @@
 //   translate([10, 15, -1]) cylinder(d = 6.5, h = 12);
 //   translate([28, 8, 4]) cube([8, 14, 7]); // @note 4: 2 mm deeper
 //
-// Kinds: @note (the person's request, open), @ask (the agent's question, open until answered), @answer (the person's answer to an @ask, by number), @done (closed: what was asked and what was done). The head before the colon is optional: a number (the one on the pin), `on target` for a note on the target mesh rather than the model, and `at [x, y, z]` (mm) for the spot it was pinned to — which picks the copy when the code below makes several, and tells when that code has moved away. Without a colon the rest of the comment is the text.
+// Kinds: @note (the person's request, open), @ask (the agent's question, open until answered), @answer (the person's answer to an @ask, by number), @done (closed: what was asked and what was done). The head before the colon is optional: a number (the one on the pin); `on target` for a note on the target mesh rather than the model, `on edge` or `on corner` for one on an edge or a corner rather than a face (`on target edge` for both); and `at [x, y, z]` (mm) for the spot it was pinned to — which picks the copy when the code below makes several, says which edge or corner, and tells when that code has moved away. Without a colon the rest of the comment is the text.
 //
 // A note on its own line is about the statement right below it: the call (everything it makes, children included) or the module definition. A block comment right in front of a call, on its line, is about that call. A note at the end of a line is about the statement that starts on that line. A note above anything else (an assignment, a closing brace) is about no code and is found by its point, if it has one.
 
@@ -14,6 +14,8 @@ import { parseScad, type CallSite, type ModuleDef, type ParsedScad } from "./par
 
 export type Vec3 = [number, number, number];
 export type NoteKind = "note" | "done" | "ask" | "answer";
+/** What on the surface a note is pinned to: a face, an edge where two faces meet, or a corner where three or more do (topology.ts). */
+export type NoteElement = "face" | "edge" | "corner";
 
 /** What a note is about in the code. */
 export interface NoteOwner {
@@ -42,6 +44,7 @@ export interface SourceNote {
   end: number;
   /** Pinned on the target mesh, not on the model. */
   onTarget: boolean;
+  element: NoteElement;
   /** The spot it was pinned to, mm. */
   at: Vec3 | null;
   text: string;
@@ -57,7 +60,7 @@ export interface NoteProblem {
 }
 
 const KIND = /^[\s*]*@(note|done|ask|answer)\b/;
-const HEAD = /^\s*(\d+)?\s*(?:on\s+(target|model))?\s*(?:at\s*\[([^\]]*)\])?\s*$/;
+const HEAD = /^\s*(\d+)?\s*(?:on\s+(?:(target|model)(?:\s+(edge|corner|face))?|(edge|corner|face)))?\s*(?:at\s*\[([^\]]*)\])?\s*$/;
 
 /** The notes written in one file. Comments that are not notes are ignored; notes that cannot be read are problems, not notes. */
 export function readNotes(file: string, src: string, parsed: ParsedScad = parseScad(src)): { notes: SourceNote[]; problems: NoteProblem[] } {
@@ -78,17 +81,18 @@ export function readNotes(file: string, src: string, parsed: ParsedScad = parseS
     const head = headText !== null ? HEAD.exec(headText) : null;
     // A colon in the text ("make it 2:1") is no head; one that starts like a head but does not read is a mistake worth saying.
     if (headText !== null && !head && /^\s*(\d|on\s|at\s*\[)/.test(headText)) {
-      problem(`Cannot read "@${kind[1]}${headText}:" — write it as @${kind[1]} 3 at [x, y, z]: text (the number, "on target" and "at" are optional).`);
+      problem(`Cannot read "@${kind[1]}${headText}:" — write it as @${kind[1]} 3 on edge at [x, y, z]: text (the number, "on target", "on edge", "on corner" and "at" are optional).`);
       continue;
     }
-    let id: number | null = null, onTarget = false, at: Vec3 | null = null, text: string;
+    let id: number | null = null, onTarget = false, element: NoteElement = "face", at: Vec3 | null = null, text: string;
     if (head) {
       if (head[1]) id = Number(head[1]);
       onTarget = head[2] === "target";
-      if (head[3] !== undefined) {
-        const xyz = head[3].split(",").map((v) => (v.trim() ? Number(v) : NaN));
+      element = (head[3] ?? head[4] ?? "face") as NoteElement;
+      if (head[5] !== undefined) {
+        const xyz = head[5].split(",").map((v) => (v.trim() ? Number(v) : NaN));
         if (xyz.length !== 3 || xyz.some((v) => !Number.isFinite(v))) {
-          problem(`@${kind[1]} at [${head[3]}] is not a point: write at [x, y, z] in mm.`);
+          problem(`@${kind[1]} at [${head[5]}] is not a point: write at [x, y, z] in mm.`);
           continue;
         }
         at = xyz as Vec3;
@@ -102,7 +106,7 @@ export function readNotes(file: string, src: string, parsed: ParsedScad = parseS
       continue;
     }
     const { owner, why } = ownerOf(parsed, src, c, line);
-    notes.push({ kind: kind[1] as NoteKind, id, file, line, start: c.start, end: c.end, onTarget, at, text, owner, ...(owner ? {} : { unowned: why }) });
+    notes.push({ kind: kind[1] as NoteKind, id, file, line, start: c.start, end: c.end, onTarget, element, at, text, owner, ...(owner ? {} : { unowned: why }) });
   }
   return { notes, problems };
 }

@@ -1,10 +1,11 @@
 // Notes placed on geometry: where a note's pin stands on the render (or on the target), the face under it, and the code it is about. Shared by the MCP tools (workspace.ts) and the browser (analysis.worker.ts), so both put a note in the same place and describe it the same way.
 //
-// A note about code is pinned on what that code makes: at its point if it has one (which picks the copy when the code makes several), else in the middle of the largest piece. A note about no code, or one whose code makes no surface, is pinned by its point. A note on the target is pinned on the target mesh, with the model code nearest it.
+// A note about code is pinned on what that code makes: at its point if it has one (which picks the copy when the code makes several), else in the middle of the largest piece. A note about no code, or one whose code makes no surface, is pinned by its point. A note on the target is pinned on the target mesh, with the model code nearest it. A note on an edge or a corner is pinned on the one nearest its point, and described with the faces that meet there and the code that made each.
 
 import { bounds, boundsDiagonal, type Mesh } from "@/core/mesh/mesh";
 import { SurfaceQuery } from "./surface";
-import { connectedPieces, faceAt, meshAdjacency, type FaceFit, type MeshAdjacency } from "./feature";
+import { connectedPieces, faceAt, fitFace, meshAdjacency, type FaceFit, type MeshAdjacency } from "./feature";
+import { describeCorner, describeEdge, meshTopology, nearestCorner, nearestEdge, type EdgeShape, type MeshTopology } from "./topology";
 import type { Note } from "@/core/scad/notes";
 import type { SourceTag } from "@/core/scad/instrument";
 
@@ -32,7 +33,19 @@ export interface PlacedNote {
   surface?: FaceFit extends infer F ? (F extends unknown ? Omit<F, "triangles"> : never) : never;
   /** How many separate pieces are traced to the code below it, when more than one (a module used more than once puts the same tags on every copy). */
   pieces?: number;
+  /** Pinned on an edge or a corner rather than a face. */
+  element?: "edge" | "corner";
+  /** The edge it is on: its shape, and the faces on either side with the code that made each. */
+  edge?: EdgeShape & { faces: NoteSide[] };
+  /** The corner it is on, and the faces that meet there. */
+  corner?: { point: Vec3; summary: string; faces: NoteSide[] };
   warning?: string;
+}
+
+/** A face beside an edge or at a corner, and the code that made it (on the model). */
+export interface NoteSide {
+  summary: string;
+  code?: { file: string; line: number; call: string; inModule?: string };
 }
 
 /** The render to place notes on. query and adjacency are built on first use and kept here for the next call. */
@@ -44,12 +57,14 @@ export interface NoteModel {
   sites: readonly SourceTag[];
   query?: SurfaceQuery;
   adjacency?: MeshAdjacency;
+  topology?: MeshTopology;
 }
 
 export interface NoteTargetMesh {
   mesh: Mesh;
   query?: SurfaceQuery;
   adjacency?: MeshAdjacency;
+  topology?: MeshTopology;
 }
 
 export interface PlaceContext {
@@ -63,6 +78,53 @@ export interface PlaceContext {
 
 /** Place one note. `ownerTags` are the tags the code below it makes (TraceIndex.tagsAt at its owner), null when there is no owner or the render was not traced. */
 export function placeNote(n: Note, ownerTags: number[] | null, ctx: PlaceContext): PlacedNote {
+  const onFace = placeOnFace(n, ownerTags, ctx);
+  return n.element === "face" ? onFace : placeOnEdgeOrCorner(onFace, n, ownerTags, ctx);
+}
+
+/** A note on an edge or a corner: the one nearest its point, with the faces that meet there. Falls back to the face it was placed on where there is none to find. */
+function placeOnEdgeOrCorner(base: PlacedNote, n: Note, ownerTags: number[] | null, ctx: PlaceContext): PlacedNote {
+  const element = n.element as "edge" | "corner";
+  const join = (...w: (string | undefined)[]) => w.filter(Boolean).join(" ") || undefined;
+  const onFace = (why: string): PlacedNote => ({ ...base, element, warning: join(base.warning, `${why}; pinned on the face there.`) });
+  const geom = n.onTarget ? ctx.target : ctx.model;
+  if (!geom) return { ...base, element };
+  if (!n.at) return onFace(`A note on ${element === "edge" ? "an edge" : "a corner"} needs at [x, y, z] to say which`);
+  const adj = (geom.adjacency ??= meshAdjacency(geom.mesh));
+  const topo = (geom.topology ??= meshTopology(geom.mesh, adj));
+  if (!topo.crisp) return onFace(`The ${n.onTarget ? "target" : "model"} has no clean edges (a scan, or a surface rounded all over)`);
+  const tags = !n.onTarget && ctx.model ? ctx.model.triTags : null;
+  const side = (face: number, tri: number): NoteSide => {
+    if (face < 0) return { summary: "open: the mesh has a hole here" };
+    const tag = tags && tri >= 0 ? tags[tri] : 0;
+    const site = tag ? ctx.model!.sites[tag - 1] : undefined;
+    return { summary: fitFace(geom.mesh, adj, topo.faces[face]).summary, ...(site ? { code: { file: site.file, line: site.line, call: site.snippet, ...(site.module ? { inModule: site.module } : {}) } } : {}) };
+  };
+  const reach = Math.max(1, 0.05 * boundsDiagonal(bounds(geom.mesh)));
+  const warnings: string[] = [];
+  const checkOwner = (sideTris: number[]) => {
+    if (!tags || !n.owner || !ownerTags) return;
+    if (!sideTris.some((t) => t >= 0 && ownerTags.includes(tags[t]))) warnings.push(`The code below it makes neither face of this ${element}: the code may have moved, or the note is above the wrong line.`);
+  };
+  const { surface: _surface, ...rest } = base;
+  void _surface;
+  if (element === "edge") {
+    const hit = nearestEdge(geom.mesh, topo, n.at);
+    if (!hit) return onFace("There is no edge here");
+    const e = topo.edges[hit.edge];
+    if (hit.distance > reach) warnings.push(`The nearest edge is ${round(hit.distance, 1)} mm from the note's point: the code may have moved, or the point is not on an edge.`);
+    checkOwner(e.sideTris);
+    return { ...rest, element, pin: roundVec(hit.point), edge: { ...describeEdge(geom.mesh, topo, hit.edge), faces: [side(e.faces[0], e.sideTris[0]), side(e.faces[1], e.sideTris[1])] }, warning: join(base.warning, ...warnings) };
+  }
+  const hit = nearestCorner(geom.mesh, topo, n.at);
+  if (!hit) return onFace("There is no corner here");
+  const c = topo.corners[hit.corner];
+  if (hit.distance > reach) warnings.push(`The nearest corner is ${round(hit.distance, 1)} mm from the note's point: the code may have moved, or the point is not at a corner.`);
+  checkOwner(c.tris);
+  return { ...rest, element, pin: roundVec(hit.point), corner: { ...describeCorner(geom.mesh, topo, hit.corner), faces: c.faces.map((f, i) => side(f, c.tris[i])) }, warning: join(base.warning, ...warnings) };
+}
+
+function placeOnFace(n: Note, ownerTags: number[] | null, ctx: PlaceContext): PlacedNote {
   const out: PlacedNote = {
     id: n.pin,
     ...(n.id === null ? { numbered: false as const } : {}),

@@ -86,8 +86,9 @@ function DraftCard({ draft, place }: { draft: NoteDraft; place: CSSProperties })
   return (
     <div className="note-card" style={place} role="dialog" aria-label="New note">
       <div className="note-card-on">
-        <span className="note-card-label">{draft.on === "target" ? "On the target" : "On"}</span> {draft.surface ?? "…"}
+        <span className="note-card-label">{onWords(draft.on, draft.element)}</span> {draft.surface ?? "…"}
       </div>
+      {draft.faces && <div className="note-card-code" title={draft.faces.join("\n")}>between {draft.faces.join(" and ")}</div>}
       {draft.code && (
         <div className="note-card-code">
           {draft.on === "model" ? "Written above" : "Nearest code:"} line {draft.code.line} <code>{draft.code.call}</code>
@@ -124,6 +125,11 @@ function DraftCard({ draft, place }: { draft: NoteDraft; place: CSSProperties })
 
 const LABELS = { note: "Note", ask: "Question from the agent", answered: "Question from the agent", done: "Done" } as const;
 
+function onWords(on: "model" | "target", element: "face" | "edge" | "corner"): string {
+  const what = element === "face" ? "" : ` ${element}`;
+  return on === "target" ? `On the target${what ? `'s${what}` : ""}` : `On${what}`;
+}
+
 function NoteCard({ note, place }: { note: PlacedNote; place: CSSProperties }) {
   const message = useApp((s) => s.notesMessage);
   const kind = kindOf(note);
@@ -144,6 +150,19 @@ function NoteCard({ note, place }: { note: PlacedNote; place: CSSProperties }) {
       {note.surface && (
         <div className="note-card-on">
           <span className="note-card-label">On</span> {note.surface.summary}
+        </div>
+      )}
+      {(note.edge ?? note.corner) && (
+        <div className="note-card-on">
+          <span className="note-card-label">{onWords("model", note.element ?? "face")}</span> {(note.edge ?? note.corner)!.summary}
+          <ul className="note-card-faces">
+            {(note.edge ?? note.corner)!.faces.map((f, i) => (
+              <li key={i}>
+                {f.summary}
+                {f.code && <span className="muted"> · line {f.code.line}</span>}
+              </li>
+            ))}
+          </ul>
         </div>
       )}
       {note.code && (

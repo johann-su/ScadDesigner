@@ -63,6 +63,7 @@ export function Viewport() {
       if (s.view && s.view !== prev?.view) sc.setView(s.view.name);
       if (!prev || s.sectionResult !== prev.sectionResult) sc.setSection(s.sectionResult);
       if (!prev || s.noteMode !== prev.noteMode) sc.setNoteMode(s.noteMode);
+      if (!prev || s.snap !== prev.snap) sc.setSnap(s.snap);
       // The draft's text changes on every key; only where it stands matters here.
       if (!prev || s.notes !== prev.notes || s.draft?.point !== prev.draft?.point) {
         const list = (s.notes?.placed ?? []).flatMap((n) => (n.pin ? [{ key: pinKey(n), at: n.pin }] : []));
@@ -170,9 +171,14 @@ export function Viewport() {
         </div>
       )}
 
-      {hover && !noteCardOpen && (site || hover.deviation !== undefined) && (
+      {hover && !noteCardOpen && (site || hover.snap || hover.deviation !== undefined) && (
         <div className="hover-card" style={{ left: hover.x + 14, top: hover.y + 14 }}>
-          {site && (
+          {hover.snap ? (
+            <div>
+              <span className="hover-line">{hover.snap.kind === "edge" ? "Edge" : "Corner"}</span> {hover.snap.summary}
+              {hover.snap.tags.length > 0 && ` · line ${[...new Set(hover.snap.tags.map((t) => render?.tags[t - 1]?.line))].join(" / ")}`}
+            </div>
+          ) : site && (
             <div>
               <span className="hover-line">line {site.line}</span> <code>{site.snippet}</code>
             </div>

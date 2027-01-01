@@ -88,6 +88,18 @@ cube(1);`;
   assert.deepEqual([notes[2].onTarget, notes[2].at], [true, [0, 0, -15]]);
 });
 
+test("a note says whether it is on a face, an edge or a corner, of the model or the target", () => {
+  const src = `// @note 1 on edge at [5, 0, 5]: chamfer 0.5
+// @note 2 on target corner at [40, 0, 5]: sharp here
+// @note 3 on corner: round it
+// @note 4 on target at [1, 2, 3]: a face of the target
+// @note 5: a face
+cube(1);`;
+  const { notes, problems } = readNotes("main.scad", src);
+  assert.deepEqual(problems, []);
+  assert.deepEqual(notes.map((n) => [n.id, n.onTarget, n.element]), [[1, false, "edge"], [2, true, "corner"], [3, false, "corner"], [4, true, "face"], [5, false, "face"]]);
+});
+
 test("the head is optional: without a colon, or with one in the text, the rest is the text", () => {
   const src = `// @note make it bigger
 // @note the ratio should be 2:1

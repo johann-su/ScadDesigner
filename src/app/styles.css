@@ -1247,6 +1247,15 @@ kbd {
   text-underline-offset: 2px;
 }
 
+.note-card-faces {
+  margin: 2px 0 0;
+  padding-left: 16px;
+}
+
+.note-card-faces .muted {
+  margin: 0;
+}
+
 .note-card-label {
   font-weight: 600;
   color: var(--ink);

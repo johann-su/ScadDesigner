@@ -10,6 +10,7 @@ import type { Section } from "@/core/analysis/section";
 import type { CatalogSession } from "@/core/catalog/client";
 import type { Note, NoteProblem } from "@/core/scad/notes";
 import type { PlacedNote } from "@/core/analysis/place-notes";
+import type { SnapData } from "./analysis.worker";
 
 export type EngineKind = "wasm" | "native";
 export type ModelMode = "source" | "plain" | "deviation";
@@ -59,12 +60,16 @@ export interface NotesState {
 /** A note being written: where the click landed and what it is on, until it is pinned or dropped. */
 export interface NoteDraft {
   on: "model" | "target";
+  /** A face, or the edge or corner the click snapped to. */
+  element: "face" | "edge" | "corner";
   point: [number, number, number];
   tri: number;
   /** Source tag of the model face clicked. */
   tag: number | null;
-  /** The face, once the worker has read it: "hole Ø6.5 × 12, axis Z at (10, 15)". */
+  /** The face, once the worker has read it ("hole Ø6.5 × 12, axis Z at (10, 15)"), or the edge or corner. */
   surface: string | null;
+  /** For an edge or a corner: the faces that meet there. */
+  faces?: string[];
   /** The code the note is written above (on the model), or the code nearest it (on the target). */
   code: { file: string; line: number; call: string } | null;
   text: string;
@@ -126,6 +131,8 @@ export interface State {
   openNote: number | null;
   /** Why the last change to the notes did not go through. */
   notesMessage: string | null;
+  /** The edges and corners note mode snaps to, for the current render and target. */
+  snap: { model: SnapData | null; target: SnapData | null } | null;
 }
 
 const STORAGE_KEY = "scad-designer:project";
@@ -194,6 +201,7 @@ export const useApp = create<State>(() => ({
   draft: null,
   openNote: null,
   notesMessage: null,
+  snap: null,
 }));
 
 // Keep the work across reloads (per browser; a convenience, not storage).

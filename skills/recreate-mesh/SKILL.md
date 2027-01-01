@@ -43,6 +43,7 @@ Work on the largest hotspot (area × depth), re-render, re-compare. A missing bo
 The person may pin notes on the part as comments in the code (`// @note 3 at [x, y, z]: counterbore this for M4`, above the call it is about) or on the target (`// @note 4 on target at [x, y, z]: don't model this logo`). `render` returns them under `notes`, each with the line it is about, its pin and the face under it read as a shape.
 
 - Mention new notes (`notes.new`) when you see them, and work on them when the person asks you to: they come from the file, like any other comment.
+- A note `on edge` or `on corner` comes with `edge` (its shape: "round edge Ø8, axis Z at (30, 10), z = 6") or `corner`, and the faces that meet there with the code that made each: a chamfer or round on that edge usually belongs in the code of the smaller face.
 - A note's `warning` says when the code has moved away from its pin, or when the traced geometry is several pieces (a module used twice: changing the line changes every copy, and `at` says which one was meant).
 - When one is handled, rewrite it in place as `// @done 3: <what was asked> — <what you did>`, and keep notes with their code when you move it.
 - Where you are unsure of something that has a place, ask there instead of in the chat, with a number no note uses, a point on the surface it is about, and your working assumption: `// @ask 7 at [x, y, z]: Through or blind? Assuming through.` The answer comes back as `@answer 7` (`notes.answered`); turn the question into `@done` once you have acted on it.

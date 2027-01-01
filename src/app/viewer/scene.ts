@@ -3,14 +3,19 @@
 import {
   AmbientLight, Box3, BufferAttribute, BufferGeometry, Color, DirectionalLight, DoubleSide, EdgesGeometry, GridHelper, Group,
   HemisphereLight, LineBasicMaterial, LineSegments, Material, Mesh as ThreeMesh, MeshLambertMaterial, MeshStandardMaterial, PerspectiveCamera,
-  Plane, Raycaster, Scene, Vector2, Vector3, WebGLRenderer, type Intersection,
+  Plane, Points, PointsMaterial, CanvasTexture, Raycaster, Scene, Vector2, Vector3, WebGLRenderer, type Intersection,
 } from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
+import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js";
+import { LineMaterial } from "three/addons/lines/LineMaterial.js";
+import type { SnapData } from "../analysis.worker";
 import { acceleratedRaycast, computeBoundsTree, disposeBoundsTree } from "three-mesh-bvh";
 import type { Mesh } from "@/core/mesh/mesh";
 import type { DeviationField } from "@/core/analysis/field";
 import type { Section } from "@/core/analysis/section";
 import { deviationColor, MODEL_COLOR, tagColor, TARGET_COLOR, type RGB } from "@/core/colormap";
+import { CREASE_DEG } from "@/core/analysis/feature";
 import type { ModelMode, TargetMode, ViewName } from "../store";
 
 BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
@@ -25,6 +30,8 @@ export interface HoverInfo {
   /** Deviation at the pointer, when a colour map is shown. */
   deviation?: number;
   on: "model" | "target";
+  /** In note mode: the edge or corner the pointer snaps to, and the code of the faces that meet there. */
+  snap?: { kind: "edge" | "corner"; summary: string; tags: number[] };
 }
 
 /** A click in note mode: the surface it landed on, the triangle (of the model or target mesh, as the store holds it) and the point. */
@@ -33,7 +40,24 @@ export interface NoteHit {
   tri: number;
   point: [number, number, number];
   tag?: number;
+  /** Snapped to an edge or a corner: the point is on it, the tag is that of its smallest face (the feature), and it comes described. */
+  element?: "edge" | "corner";
+  summary?: string;
+  faces?: string[];
 }
+
+interface Snap {
+  kind: "edge" | "corner";
+  on: "model" | "target";
+  index: number;
+  point: [number, number, number];
+  distance: number;
+}
+
+/** How close, in screen pixels, the pointer must come to a corner or an edge to snap to it. */
+const SNAP_CORNER_PX = 10;
+const SNAP_EDGE_PX = 7;
+const SNAP_COLOR = 0xeba712;
 
 /** A pin's place on the canvas, in CSS pixels; hidden when a solid surface lies in front of it. */
 export interface PinScreen {
@@ -88,6 +112,10 @@ export class SceneController {
   private noteMode = false;
   private pins: { key: string; at: Vector3 }[] = [];
   private pinsSent = "";
+  private snapData: { model: { data: SnapData; boxes: Float32Array } | null; target: { data: SnapData; boxes: Float32Array } | null } = { model: null, target: null };
+  private snapShown: string | null = null;
+  private snapLine: LineSegments2 | null = null;
+  private snapDot: Points | null = null;
 
   constructor(private readonly host: HTMLElement, private readonly cb: SceneCallbacks) {
     this.renderer = new WebGLRenderer({ antialias: true, alpha: true });
@@ -114,7 +142,10 @@ export class SceneController {
       this.down = null;
     });
     el.addEventListener("pointermove", (e) => this.hover(e));
-    el.addEventListener("pointerleave", () => this.cb.onHover(null));
+    el.addEventListener("pointerleave", () => {
+      this.showSnap(null);
+      this.cb.onHover(null);
+    });
 
     this.resize = new ResizeObserver(() => this.fitRenderer());
     this.resize.observe(host);
@@ -140,7 +171,7 @@ export class SceneController {
       const geometry = flatGeometry(mesh);
       geometry.computeBoundsTree();
       const object = new ThreeMesh(geometry, new MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.78, metalness: 0, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }));
-      const edges = new LineSegments(new EdgesGeometry(geometry, 32), new LineBasicMaterial({ color: 0x1d232b, transparent: true, opacity: 0.55 }));
+      const edges = new LineSegments(new EdgesGeometry(geometry, CREASE_DEG), new LineBasicMaterial({ color: 0x1d232b, transparent: true, opacity: 0.55 }));
       this.model = { mesh, tags, object, edges };
       this.modelGroup.add(object, edges);
       this.recolorModel();
@@ -162,7 +193,7 @@ export class SceneController {
       const geometry = flatGeometry(mesh);
       geometry.computeBoundsTree();
       const object = new ThreeMesh(geometry, new MeshLambertMaterial({ color: new Color(...TARGET_COLOR), side: DoubleSide }));
-      const edges = new LineSegments(new EdgesGeometry(geometry, 32), new LineBasicMaterial({ color: 0x7a3d0c, transparent: true, opacity: 0.5 }));
+      const edges = new LineSegments(new EdgesGeometry(geometry, CREASE_DEG), new LineBasicMaterial({ color: 0x7a3d0c, transparent: true, opacity: 0.5 }));
       this.target = { mesh, object, edges };
       this.targetGroup.add(object, edges);
     }
@@ -229,10 +260,30 @@ export class SceneController {
     this.applyModes();
   }
 
-  /** In note mode a click starts a note instead of selecting. */
+  /** In note mode a click starts a note instead of selecting, and the pointer snaps to edges and corners. */
   setNoteMode(on: boolean) {
     this.noteMode = on;
     this.renderer.domElement.classList.toggle("is-noting", on);
+    if (!on) this.showSnap(null);
+  }
+
+  /** The edges and corners to snap to in note mode (none for a mesh without clean edges). */
+  setSnap(snap: { model: SnapData | null; target: SnapData | null } | null) {
+    const index = (data: SnapData | null | undefined) => {
+      if (!data?.crisp) return null;
+      const boxes = new Float32Array(data.edges.length * 6);
+      data.edges.forEach((e, i) => {
+        const b = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+        for (let k = 0; k < e.points.length; k += 3) for (let d = 0; d < 3; d++) {
+          b[d] = Math.min(b[d], e.points[k + d]);
+          b[3 + d] = Math.max(b[3 + d], e.points[k + d]);
+        }
+        boxes.set(b, 6 * i);
+      });
+      return { data, boxes };
+    };
+    this.snapData = { model: index(snap?.model), target: index(snap?.target) };
+    this.showSnap(null);
   }
 
   /** Points to follow on screen (note pins); their places come back through onPins after every frame. */
@@ -387,6 +438,76 @@ export class SceneController {
     return this.model.tags[tri];
   }
 
+  /** The corner, else the edge, within a few pixels of where the pointer meets the surface — measured in 3D around that point, at the size a pixel has there, so edges behind the part never snap. */
+  private snapAt(hit: NoteHit): Snap | null {
+    const index = this.snapData[hit.on];
+    if (!index) return null;
+    const p = hit.point;
+    const c = this.camera.position;
+    const depth = Math.hypot(p[0] - c.x, p[1] - c.y, p[2] - c.z);
+    const perPixel = (2 * depth * Math.tan((this.camera.fov * Math.PI) / 360)) / Math.max(1, this.renderer.domElement.clientHeight);
+    const d3 = (q: ArrayLike<number>, o = 0) => Math.hypot(q[o] - p[0], q[o + 1] - p[1], q[o + 2] - p[2]);
+    let best: Snap | null = null;
+    const cornerReach = SNAP_CORNER_PX * perPixel;
+    index.data.corners.forEach((corner, i) => {
+      const d = d3(corner.point);
+      if (d <= cornerReach && (!best || d < best.distance)) best = { kind: "corner", on: hit.on, index: i, point: corner.point, distance: d };
+    });
+    if (best) return best;
+    const edgeReach = SNAP_EDGE_PX * perPixel;
+    index.data.edges.forEach((edge, i) => {
+      const b = index.boxes.subarray(6 * i, 6 * i + 6);
+      if (p[0] < b[0] - edgeReach || p[1] < b[1] - edgeReach || p[2] < b[2] - edgeReach || p[0] > b[3] + edgeReach || p[1] > b[4] + edgeReach || p[2] > b[5] + edgeReach) return;
+      const pts = edge.points;
+      for (let k = 0; k + 5 < pts.length; k += 3) {
+        const q = closestOnSegment(p, pts, k, k + 3);
+        const d = d3(q);
+        if (d <= edgeReach && (!best || d < best.distance)) best = { kind: "edge", on: hit.on, index: i, point: q, distance: d };
+      }
+    });
+    return best;
+  }
+
+  /** Draw the edge (a thick line along it) or the corner (a dot) the pointer snaps to, over everything. */
+  private showSnap(snap: Snap | null) {
+    const key = snap ? `${snap.on}:${snap.kind}:${snap.index}` : null;
+    if (key === this.snapShown) return;
+    this.snapShown = key;
+    if (this.snapLine) {
+      this.scene.remove(this.snapLine);
+      this.snapLine.geometry.dispose();
+      this.snapLine.material.dispose();
+      this.snapLine = null;
+    }
+    if (this.snapDot) {
+      this.scene.remove(this.snapDot);
+      this.snapDot.geometry.dispose();
+      this.snapDot = null;
+    }
+    const data = snap && this.snapData[snap.on]?.data;
+    if (snap && data && snap.kind === "edge") {
+      const pts = data.edges[snap.index].points;
+      const pairs = new Float32Array(Math.max(0, pts.length / 3 - 1) * 6);
+      for (let k = 0, o = 0; k + 5 < pts.length; k += 3, o += 6) pairs.set(pts.subarray(k, k + 6), o);
+      const geometry = new LineSegmentsGeometry();
+      geometry.setPositions(pairs);
+      const material = new LineMaterial({ color: SNAP_COLOR, linewidth: 4, depthTest: false, transparent: true });
+      material.resolution.set(this.renderer.domElement.clientWidth, this.renderer.domElement.clientHeight);
+      this.snapLine = new LineSegments2(geometry, material);
+      this.snapLine.renderOrder = 20;
+      this.scene.add(this.snapLine);
+    } else if (snap && data) {
+      const geometry = new BufferGeometry();
+      geometry.setAttribute("position", new BufferAttribute(Float32Array.from(data.corners[snap.index].point), 3));
+      this.snapDot = new Points(geometry, (this.dotMaterial ??= snapDotMaterial()));
+      this.snapDot.renderOrder = 21;
+      this.scene.add(this.snapDot);
+    }
+    this.requestFrame();
+  }
+
+  private dotMaterial: PointsMaterial | null = null;
+
   /** Where a click in note mode lands: on the model, unless Alt is held or the ray misses it, else on the target however it is drawn (a ghost too). */
   private noteHit(e: PointerEvent): NoteHit | null {
     this.raycaster.setFromCamera(this.pointer(e), this.camera);
@@ -439,15 +560,29 @@ export class SceneController {
   }
 
   private pick(e: PointerEvent) {
-    if (this.noteMode) return this.cb.onNotePick(this.noteHit(e));
+    if (this.noteMode) return this.cb.onNotePick(this.snapped(this.noteHit(e)));
     const found = this.intersect(e);
     if (!found) return this.cb.onPick(null);
     const tag = this.tagOf(found.hit, found.on, found.field);
     this.cb.onPick(tag ?? null);
   }
 
+  /** A note-mode hit moved onto the edge or corner it snaps to, described, and tagged with its smallest face's code (the feature: the hole, not the plate around it). */
+  private snapped(hit: NoteHit | null): NoteHit | null {
+    const snap = hit && this.snapAt(hit);
+    const data = snap && this.snapData[snap.on]?.data;
+    if (!hit || !snap || !data) return hit;
+    const part = snap.kind === "edge" ? data.edges[snap.index] : data.corners[snap.index];
+    let side = -1;
+    part.tags.forEach((t, i) => {
+      if (t && (side < 0 || part.areas[i] < part.areas[side])) side = i;
+    });
+    return { ...hit, element: snap.kind, point: snap.point, tag: side >= 0 ? part.tags[side] : undefined, summary: part.summary, faces: [...part.faces] };
+  }
+
   private hover(e: PointerEvent) {
     if (e.buttons) return;
+    if (this.noteMode) return this.noteHover(e);
     const found = this.intersect(e);
     if (!found) return this.cb.onHover(null);
     const r = this.renderer.domElement.getBoundingClientRect();
@@ -468,6 +603,22 @@ export class SceneController {
         }
       }
       info.deviation = found.field.values[best];
+    }
+    this.cb.onHover(info);
+  }
+
+  /** Hover in note mode: what a click would pin to, with the edge or corner it snaps to shown. */
+  private noteHover(e: PointerEvent) {
+    const hit = this.noteHit(e);
+    const snap = hit && this.snapAt(hit);
+    this.showSnap(snap);
+    if (!hit) return this.cb.onHover(null);
+    const r = this.renderer.domElement.getBoundingClientRect();
+    const info: HoverInfo = { x: e.clientX - r.left, y: e.clientY - r.top, on: hit.on, ...(hit.tag ? { tag: hit.tag } : {}) };
+    const data = snap && this.snapData[snap.on]?.data;
+    if (snap && data) {
+      const part = snap.kind === "edge" ? data.edges[snap.index] : data.corners[snap.index];
+      info.snap = { kind: snap.kind, summary: part.summary, tags: [...new Set(part.tags.filter(Boolean))] };
     }
     this.cb.onHover(info);
   }
@@ -496,6 +647,7 @@ export class SceneController {
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    this.snapLine?.material.resolution.set(w, h);
     this.requestFrame();
   }
 
@@ -540,4 +692,28 @@ function fieldMesh(field: DeviationField, tolerance: number): ThreeMesh {
   const m = new ThreeMesh(g, new MeshLambertMaterial({ vertexColors: true, flatShading: true, side: DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }));
   m.visible = false;
   return m;
+}
+
+/** The point of segment [a, b] (offsets into a flat xyz array) nearest p. */
+function closestOnSegment(p: [number, number, number], pts: Float32Array, a: number, b: number): [number, number, number] {
+  const ab = [pts[b] - pts[a], pts[b + 1] - pts[a + 1], pts[b + 2] - pts[a + 2]];
+  const len2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+  const t = len2 > 0 ? Math.max(0, Math.min(1, ((p[0] - pts[a]) * ab[0] + (p[1] - pts[a + 1]) * ab[1] + (p[2] - pts[a + 2]) * ab[2]) / len2)) : 0;
+  return [pts[a] + ab[0] * t, pts[a + 1] + ab[1] * t, pts[a + 2] + ab[2] * t];
+}
+
+/** A round dot, the size of a few pixels however far away, drawn over everything: the corner the pointer snaps to. */
+function snapDotMaterial(): PointsMaterial {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 32;
+  const g = canvas.getContext("2d")!;
+  g.fillStyle = "#1d232b";
+  g.beginPath();
+  g.arc(16, 16, 15, 0, 2 * Math.PI);
+  g.fill();
+  g.fillStyle = `#${SNAP_COLOR.toString(16).padStart(6, "0")}`;
+  g.beginPath();
+  g.arc(16, 16, 11, 0, 2 * Math.PI);
+  g.fill();
+  return new PointsMaterial({ size: 14, sizeAttenuation: false, map: new CanvasTexture(canvas), transparent: true, alphaTest: 0.5, depthTest: false });
 }

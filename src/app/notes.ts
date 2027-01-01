@@ -3,7 +3,7 @@
 import { useApp, type NoteDraft } from "./store";
 import { analysis, syncModel } from "./analysis-client";
 import { focusRegion, revealLine, writeSource } from "./actions";
-import type { Described } from "./analysis.worker";
+import type { Described, SnapData } from "./analysis.worker";
 import type { NoteHit } from "./viewer/scene";
 import { collectNotes, type Note } from "@/core/scad/notes";
 import { insertAnswer, insertNoteAbove, insertTargetNote, nextNoteId, removeNotes, setNoteDone } from "@/core/scad/note-edit";
@@ -32,32 +32,66 @@ export async function refreshNotes(): Promise<void> {
   }
 }
 
+let snapFor: { render: unknown; target: unknown } | null = null;
+
+/** The edges and corners of the model and the target, for note mode to snap to — fetched when note mode is on, once per render and target. */
+async function loadSnap(): Promise<void> {
+  const { render, target, noteMode } = get();
+  if (!noteMode || (snapFor && snapFor.render === render && snapFor.target === target)) return;
+  const asked = (snapFor = { render, target });
+  try {
+    await syncModel();
+    const [model, onTarget] = await Promise.all([
+      render?.ok ? analysis.call<SnapData | null>({ method: "snap", on: "model" }) : null,
+      target ? analysis.call<SnapData | null>({ method: "snap", on: "target" }) : null,
+    ]);
+    if (snapFor === asked) set({ snap: { model, target: onTarget } });
+  } catch {
+    // Without edges to snap to, notes still go on faces.
+  }
+}
+
 // Placed again whenever what they stand on changes. (setTarget hands the worker the new target before the store changes.)
 useApp.subscribe((s, prev) => {
   if (s.render !== prev.render || s.target !== prev.target) void refreshNotes();
+  if (s.noteMode && (!prev.noteMode || s.render !== prev.render || s.target !== prev.target)) void loadSnap();
 });
 
 export function setNoteMode(on: boolean) {
   set({ noteMode: on, ...(on ? { openNote: null } : { draft: null }), notesMessage: null });
 }
 
-/** A click in note mode: start a note there (or move the one being written, keeping its text), and ask the worker what face it is on. */
+/** A click in note mode: start a note there (or move the one being written, keeping its text), and — on a face — ask the worker what face it is. An edge or a corner comes described from the snap. */
 export async function startDraft(hit: NoteHit): Promise<void> {
   const { render, draft } = get();
   const site = hit.on === "model" && hit.tag ? render?.tags[hit.tag - 1] : undefined;
   const point = hit.point.map((v) => Math.round(v * 100) / 100) as NoteDraft["point"];
+  const element = hit.element ?? "face";
   set({
-    draft: { on: hit.on, point, tri: hit.tri, tag: hit.tag ?? null, surface: null, code: site ? { file: site.file, line: site.line, call: site.snippet } : null, text: draft?.text ?? "" },
+    draft: {
+      on: hit.on,
+      element,
+      point,
+      tri: hit.tri,
+      tag: hit.tag ?? null,
+      surface: hit.summary ?? null,
+      ...(hit.faces ? { faces: hit.faces } : {}),
+      code: site ? { file: site.file, line: site.line, call: site.snippet } : null,
+      text: draft?.text ?? "",
+    },
     openNote: null,
     notesMessage: null,
   });
+  // An edge or corner of the model comes with all there is to say; on the target it still wants the code nearest it.
+  if (element !== "face" && hit.on === "model") return;
   try {
     await syncModel();
     const { face, nearestTag } = await analysis.call<Described>({ method: "describe", on: hit.on, tri: hit.tri });
     const d = get().draft;
     if (!d || d.tri !== hit.tri || d.on !== hit.on) return;
     const near = nearestTag ? get().render?.tags[nearestTag - 1] : undefined;
-    set({ draft: { ...d, surface: face.summary, code: d.code ?? (near ? { file: near.file, line: near.line, call: near.snippet } : null) } });
+    // An edge or corner on the target keeps its own words; it only wants the code nearest it.
+    set({ draft: { ...d, surface: d.element === "face" ? face.summary : d.surface, code: d.code ?? (near ? { file: near.file, line: near.line, call: near.snippet } : null) } });
   } catch {
     // The description is a courtesy; the note can be pinned without it.
   }
@@ -85,10 +119,10 @@ export async function pinDraft(): Promise<void> {
     const call = site ? render.trace?.result.parsed[site.file]?.calls.find((c) => c.nameStart === site.nameStart) : undefined;
     if (!site || !call) return set({ notesMessage: render.traceNote ?? "This face cannot be traced to a line of code, so there is nowhere to write its note." });
     file = site.file;
-    next = insertNoteAbove(renderedFiles[file], call, { kind: "note", id, at: d.point, text: d.text }).src;
+    next = insertNoteAbove(renderedFiles[file], call, { kind: "note", id, element: d.element, at: d.point, text: d.text }).src;
   } else {
     file = main;
-    next = insertTargetNote(renderedFiles[file], { kind: "note", id, at: d.point, text: d.text }).src;
+    next = insertTargetNote(renderedFiles[file], { kind: "note", id, element: d.element, at: d.point, text: d.text }).src;
   }
   const refused = await writeSource(file, renderedFiles[file], next);
   if (refused) return set({ notesMessage: refused });
@@ -144,8 +178,11 @@ export function focusNote(id: number) {
   const p = noteFor(id)?.placed;
   if (!p?.pin) return;
   const face = p.surface && !(p.surface.kind === "freeform" && !p.surface.distinct) ? p.surface : null;
-  const min = face ? face.min.map((v, i) => Math.min(v, p.pin![i])) : p.pin.map((v) => v - 5);
-  const max = face ? face.max.map((v, i) => Math.max(v, p.pin![i])) : p.pin.map((v) => v + 5);
+  // An edge: its ends, or the extent of its circle.
+  const r = p.edge?.diameter !== undefined ? p.edge.diameter / 2 : 0;
+  const box = face ? [face.min, face.max] : p.edge?.center ? [p.edge.center.map((v) => v - r), p.edge.center.map((v) => v + r)] : p.edge ? [p.edge.start.map((v, i) => Math.min(v, p.edge!.end[i])), p.edge.start.map((v, i) => Math.max(v, p.edge!.end[i]))] : null;
+  const min = box ? box[0].map((v, i) => Math.min(v, p.pin![i])) : p.pin.map((v) => v - 5);
+  const max = box ? box[1].map((v, i) => Math.max(v, p.pin![i])) : p.pin.map((v) => v + 5);
   focusRegion(min as [number, number, number], max as [number, number, number]);
 }
 

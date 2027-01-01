@@ -8,8 +8,10 @@ import { volumeDifference } from "@/core/analysis/volume";
 import { deviationField } from "@/core/analysis/field";
 import { openEdgeCount, boundsDiagonal } from "@/core/mesh/mesh";
 import { unionBounds } from "@/core/raster/raster";
-import { faceAt, meshAdjacency, type FaceFit, type MeshAdjacency } from "@/core/analysis/feature";
+import { faceAt, fitFace, meshAdjacency, type FaceFit, type MeshAdjacency } from "@/core/analysis/feature";
+import { describeCorner, describeEdge, meshTopology } from "@/core/analysis/topology";
 import { placeNote, type NoteModel } from "@/core/analysis/place-notes";
+import type { MeshTopology } from "@/core/analysis/topology";
 import type { Note } from "@/core/scad/notes";
 import type { SourceTag } from "@/core/scad/instrument";
 
@@ -21,7 +23,33 @@ export type AnalysisRequest =
   /** Notes read from the rendered sources, with the tags each one's code makes; answered with a PlacedNote per note, in order. */
   | { method: "placeNotes"; items: { note: Note; ownerTags: number[] | null }[]; sites: SourceTag[]; noModel?: string; traceNote?: string }
   /** The face a click landed on, read as a shape; on the target also the model tag nearest it. */
-  | { method: "describe"; on: "model" | "target"; tri: number };
+  | { method: "describe"; on: "model" | "target"; tri: number }
+  /** The edges and corners of the model or the target, for note mode to snap to; null when there is no such mesh. */
+  | { method: "snap"; on: "model" | "target" };
+
+/** An edge to snap to: its points, and on each side the source tag (0 on the target or an open side) and the face's area — the smaller face is the feature a note is written next to. */
+export interface SnapEdge {
+  points: Float32Array;
+  tags: [number, number];
+  areas: [number, number];
+  summary: string;
+  faces: [string, string];
+}
+
+export interface SnapCorner {
+  point: [number, number, number];
+  tags: number[];
+  areas: number[];
+  summary: string;
+  faces: string[];
+}
+
+export interface SnapData {
+  /** false for a mesh without clean edges (a scan): nothing to snap to. */
+  crisp: boolean;
+  edges: SnapEdge[];
+  corners: SnapCorner[];
+}
 
 export interface Described {
   face: FaceFit;
@@ -31,8 +59,8 @@ export interface Described {
 
 const ctx = self as unknown as { postMessage(msg: unknown, transfer?: Transferable[]): void; onmessage: ((e: MessageEvent<{ id: number; req: AnalysisRequest }>) => void) | null };
 
-let target: { mesh: Mesh; query?: SurfaceQuery; adjacency?: MeshAdjacency; closed: boolean } | null = null;
-let model: { mesh: Mesh; tags: Uint32Array | null; query?: SurfaceQuery; adjacency?: MeshAdjacency; closed: boolean } | null = null;
+let target: { mesh: Mesh; query?: SurfaceQuery; adjacency?: MeshAdjacency; topology?: MeshTopology; closed: boolean } | null = null;
+let model: { mesh: Mesh; tags: Uint32Array | null; query?: SurfaceQuery; adjacency?: MeshAdjacency; topology?: MeshTopology; closed: boolean } | null = null;
 
 const targetQuery = () => (target!.query ??= new SurfaceQuery(target!.mesh));
 const modelQuery = () => (model!.query ??= new SurfaceQuery(model!.mesh));
@@ -67,15 +95,46 @@ ctx.onmessage = (e) => {
       }
       case "placeNotes": {
         const geometry: NoteModel | null = model
-          ? { mesh: model.mesh, triTags: model.tags ?? new Uint32Array(model.mesh.indices.length / 3), sites: req.sites, query: model.query, adjacency: model.adjacency }
+          ? { mesh: model.mesh, triTags: model.tags ?? new Uint32Array(model.mesh.indices.length / 3), sites: req.sites, query: model.query, adjacency: model.adjacency, topology: model.topology }
           : null;
         const placeCtx = { model: geometry, target, noModel: req.noModel, traceNote: req.traceNote };
         const placed = req.items.map(({ note, ownerTags }) => placeNote(note, ownerTags, placeCtx));
         if (model && geometry) {
           model.query = geometry.query;
           model.adjacency = geometry.adjacency;
+          model.topology = geometry.topology;
         }
         return ctx.postMessage({ id, result: placed });
+      }
+      case "snap": {
+        const geom = req.on === "model" ? model : target;
+        if (!geom) return ctx.postMessage({ id, result: null });
+        const adj = (geom.adjacency ??= meshAdjacency(geom.mesh));
+        const topo = (geom.topology ??= meshTopology(geom.mesh, adj));
+        if (!topo.crisp) return ctx.postMessage({ id, result: { crisp: false, edges: [], corners: [] } satisfies SnapData });
+        const tags = req.on === "model" ? model!.tags : null;
+        const summaries = new Map<number, string>();
+        const faceWords = (f: number) => {
+          if (f < 0) return "open: the mesh has a hole here";
+          let w = summaries.get(f);
+          if (w === undefined) summaries.set(f, (w = fitFace(geom.mesh, adj, topo.faces[f]).summary));
+          return w;
+        };
+        const tagOf = (tri: number) => (tags && tri >= 0 ? tags[tri] : 0);
+        const areaOf = (f: number) => (f >= 0 ? topo.faceArea[f] : Infinity);
+        const pos = geom.mesh.positions;
+        const edges: SnapEdge[] = topo.edges.map((e, i) => ({
+          points: Float32Array.from(e.verts.flatMap((v) => [pos[3 * v], pos[3 * v + 1], pos[3 * v + 2]])),
+          tags: [tagOf(e.sideTris[0]), tagOf(e.sideTris[1])],
+          areas: [areaOf(e.faces[0]), areaOf(e.faces[1])],
+          summary: describeEdge(geom.mesh, topo, i).summary,
+          faces: [faceWords(e.faces[0]), faceWords(e.faces[1])],
+        }));
+        const corners: SnapCorner[] = topo.corners.map((c, i) => {
+          const { point, summary } = describeCorner(geom.mesh, topo, i);
+          return { point, summary, tags: c.tris.map(tagOf), areas: c.faces.map(areaOf), faces: c.faces.map(faceWords) };
+        });
+        return ctx.postMessage({ id, result: { crisp: true, edges, corners } satisfies SnapData }, edges.map((e) => e.points.buffer as ArrayBuffer));
       }
       case "describe": {
         if (req.on === "model") {

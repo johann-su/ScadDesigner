@@ -12,6 +12,8 @@ test("a note is written as a line comment, or a block comment for several lines,
   assert.equal(formatNote({ kind: "note", id: 6, onTarget: true, at: [1, 2, 3], text: " fill this " }), "// @note 6 on target at [1, 2, 3]: fill this");
   assert.equal(formatNote({ kind: "note", id: 4, text: "first\nsecond */ third" }, false, "  "), "/* @note 4: first\n     second * / third */");
   assert.equal(formatNote({ kind: "done", id: 4, text: "" }), "// @done 4");
+  assert.equal(formatNote({ kind: "note", id: 7, element: "edge", at: [5, 0, 5], text: "chamfer" }), "// @note 7 on edge at [5, 0, 5]: chamfer");
+  assert.equal(formatNote({ kind: "note", id: 8, onTarget: true, element: "corner", at: [1, 2, 3], text: "x" }), "// @note 8 on target corner at [1, 2, 3]: x");
   assert.equal(formatNote({ kind: "answer", id: null, text: "yes" }, true), "/* @answer: yes */");
 });
 

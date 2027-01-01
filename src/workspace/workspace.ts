@@ -12,6 +12,7 @@ import { sectionToScad } from "@/core/analysis/section-scad";
 import { deviationColor, MODEL_COLOR, rgbHex, TARGET_COLOR, tagColor } from "@/core/colormap";
 import { plotLoops, renderLayers, unionBounds, type Layer, type Pin, type ViewName } from "@/core/raster/raster";
 import type { MeshAdjacency } from "@/core/analysis/feature";
+import type { MeshTopology } from "@/core/analysis/topology";
 import { placeNote, type NoteModel, type PlacedNote } from "@/core/analysis/place-notes";
 import { collectNotes, type NoteProblem } from "@/core/scad/notes";
 
@@ -43,6 +44,7 @@ interface TargetState {
   mesh: Mesh;
   query?: SurfaceQuery;
   adjacency?: MeshAdjacency;
+  topology?: MeshTopology;
 }
 
 interface ModelState {
@@ -50,6 +52,7 @@ interface ModelState {
   output: RenderOutput;
   query?: SurfaceQuery;
   adjacency?: MeshAdjacency;
+  topology?: MeshTopology;
 }
 
 export interface NoteReport {
@@ -174,13 +177,14 @@ export class Workspace {
     // The agent works on what is open; done notes are only counted.
     const live = notes.filter((n) => n.kind !== "done");
     const model = output.ok && output.mesh && this.model?.output === output ? this.model : null;
-    const geometry: NoteModel | null = model ? { mesh: output.mesh!, triTags: output.triTags!, sites: output.tags, query: model.query, adjacency: model.adjacency } : null;
+    const geometry: NoteModel | null = model ? { mesh: output.mesh!, triTags: output.triTags!, sites: output.tags, query: model.query, adjacency: model.adjacency, topology: model.topology } : null;
     const ctx = { model: geometry, target: this.target, noModel: "the render failed", traceNote: output.traceNote };
     this.placed = live.map((n) => placeNote(n, n.owner && output.trace ? output.trace.tagsAt(n.file, n.owner.nameStart) : null, ctx));
     // Keep what placing built for the next call.
     if (model && geometry) {
       model.query = geometry.query;
       model.adjacency = geometry.adjacency;
+      model.topology = geometry.topology;
     }
     const report: NoteReport = {
       open: this.placed.filter((n) => n.kind === "note"),

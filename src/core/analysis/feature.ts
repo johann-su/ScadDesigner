@@ -41,23 +41,45 @@ export function meshAdjacency(mesh: Mesh): MeshAdjacency {
   return { neighbours, normals: triangleNormals(mesh), areas, totalArea };
 }
 
-/** The face around `seed`: triangles reached across edges that bend less than `creaseDeg` (default 30°, so a 48-sided cylinder is one face and a chamfer is not part of the face beside it). `within` limits it to some triangles, e.g. those one line of code made. */
+/** The bend, in degrees, at which two triangles belong to different faces: an edge. Between a 10-sided prism (36° between sides: faceted) and an 11-sided one (32.7°: read as round), and away from the angles polygons and chamfers commonly have, so rounding never decides. The viewport's outlines and the headless pictures use it too. */
+export const CREASE_DEG = 35;
+
+/** The face around `seed`: triangles reached across edges that bend less than `creaseDeg` (default CREASE_DEG, so a 48-sided cylinder is one face and a chamfer is not part of the face beside it). `within` limits it to some triangles, e.g. those one line of code made. */
 export function growFace(adj: MeshAdjacency, seed: number, opts: { creaseDeg?: number; within?: (tri: number) => boolean } = {}): number[] {
-  const { neighbours, normals, areas } = adj;
-  const cosLimit = Math.cos(((opts.creaseDeg ?? 30) * Math.PI) / 180);
-  const nt = areas.length;
+  const nt = adj.areas.length;
   const inFace = new Uint8Array(nt);
-  // The normal a triangle is compared by: its own, or for a sliver with none, the one of the triangle it was reached from.
+  const within = opts.within;
+  return flood(adj, seed, Math.cos(((opts.creaseDeg ?? CREASE_DEG) * Math.PI) / 180), (g) => !inFace[g] && (!within || within(g)), (g) => (inFace[g] = 1), new Float32Array(nt * 3));
+}
+
+/** Every triangle in exactly one face: the same faces growFace finds from any of their triangles. */
+export function partitionFaces(adj: MeshAdjacency, creaseDeg = CREASE_DEG): { faceOf: Int32Array; faces: number[][] } {
+  const nt = adj.areas.length;
+  const faceOf = new Int32Array(nt).fill(-1);
+  const faces: number[][] = [];
   const eff = new Float32Array(nt * 3);
+  const cosLimit = Math.cos((creaseDeg * Math.PI) / 180);
+  for (let f = 0; f < nt; f++) {
+    if (faceOf[f] >= 0) continue;
+    const id = faces.length;
+    faces.push(flood(adj, f, cosLimit, (g) => faceOf[g] < 0, (g) => (faceOf[g] = id), eff));
+  }
+  return { faceOf, faces };
+}
+
+/** Triangles reached from `seed` across edges bending less than the limit, among those `open` allows; each is passed to `take` as it is reached. */
+function flood(adj: MeshAdjacency, seed: number, cosLimit: number, open: (tri: number) => boolean, take: (tri: number) => void, eff: Float32Array): number[] {
+  const { neighbours, normals, areas } = adj;
+  // The normal a triangle is compared by: its own, or for a sliver with none, the one of the triangle it was reached from.
   const own = (f: number) => areas[f] > 1e-12;
-  inFace[seed] = 1;
+  take(seed);
   eff.set(normals.subarray(3 * seed, 3 * seed + 3), 3 * seed);
   const out = [seed];
   for (let head = 0; head < out.length; head++) {
     const f = out[head];
     for (let k = 0; k < 3; k++) {
       const g = neighbours[3 * f + k];
-      if (g < 0 || inFace[g] || (opts.within && !opts.within(g))) continue;
+      if (g < 0 || !open(g)) continue;
       if (own(g)) {
         // A sliver as the seed has no normal to compare with: its neighbours set the direction.
         const unknown = !eff[3 * f] && !eff[3 * f + 1] && !eff[3 * f + 2];
@@ -67,7 +89,7 @@ export function growFace(adj: MeshAdjacency, seed: number, opts: { creaseDeg?: n
       } else {
         eff.set(eff.subarray(3 * f, 3 * f + 3), 3 * g);
       }
-      inFace[g] = 1;
+      take(g);
       out.push(g);
     }
   }
