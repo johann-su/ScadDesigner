@@ -79,18 +79,20 @@ While a catalog is connected, **Save** in the file controls still writes to your
 
 ### MCP: an agent working in ScadDesigner
 
-An agent in an app on your computer connects through ScadDesigner's MCP server, which that app starts and which runs on your computer too. Add it to the app, with the address you open ScadDesigner at when it isn't served from this computer:
+An agent in an app on your computer connects through ScadDesigner's MCP server, which that app starts and which runs on your computer too: it needs a checkout of this repository on that computer (`npm install` once). Add it to the app — not to the server that hosts ScadDesigner — with the address you open ScadDesigner at, when it isn't served from this computer:
 
 ```sh
-claude mcp add scad-designer -e SCAD_DESIGNER_ORIGINS=https://scad.example.com -- npx tsx /path/to/ScadDesigner/src/node/mcp/main.ts   # Claude Code
-codex mcp add scad-designer --env SCAD_DESIGNER_ORIGINS=https://scad.example.com -- npx tsx /path/to/ScadDesigner/src/node/mcp/main.ts   # Codex
+claude mcp add --scope user scad-designer -e SCAD_DESIGNER_ORIGINS=https://scad.example.com -- node /path/to/ScadDesigner/bin/scad-designer-mcp.mjs   # Claude Code
+codex mcp add scad-designer --env SCAD_DESIGNER_ORIGINS=https://scad.example.com -- node /path/to/ScadDesigner/bin/scad-designer-mcp.mjs   # Codex
 ```
 
-For Claude Desktop, add it under `mcpServers` in `claude_desktop_config.json`:
+For Claude Desktop, add it under `mcpServers` in `claude_desktop_config.json` and restart it:
 
 ```json
-{ "mcpServers": { "scad-designer": { "command": "npx", "args": ["tsx", "/path/to/ScadDesigner/src/node/mcp/main.ts"], "env": { "SCAD_DESIGNER_ORIGINS": "https://scad.example.com" } } } }
+{ "mcpServers": { "scad-designer": { "command": "node", "args": ["/path/to/ScadDesigner/bin/scad-designer-mcp.mjs"], "env": { "SCAD_DESIGNER_ORIGINS": "https://scad.example.com" } } } }
 ```
+
+The server runs while the app does (in Claude Code, while a session is open). `bin/scad-designer-mcp.mjs` starts it with the checkout's own `tsx` and settings, from whatever folder the app starts it in.
 
 Any app that runs MCP servers on your computer works the same way (LM Studio, Cursor, …). Apps that reach MCP servers from the provider's cloud — claude.ai in the browser, ChatGPT's connectors — can't connect: nothing here is reachable from outside, and ScadDesigner itself stays a static site.
 

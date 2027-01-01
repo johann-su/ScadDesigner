@@ -351,6 +351,18 @@ kbd {
   word-break: break-all;
 }
 
+.agent-command {
+  margin: 0 0 6px;
+  padding: 7px 9px;
+  background: var(--sheet);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius-control);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  user-select: all;
+}
+
 .agent-state {
   font-weight: 600;
 }

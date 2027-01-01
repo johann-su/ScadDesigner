@@ -1,8 +1,10 @@
 {
   "mcpServers": {
     "scad-designer": {
-      "command": "npx",
-      "args": ["tsx", "src/node/mcp/main.ts"]
+      "command": "node",
+      "args": [
+        "bin/scad-designer-mcp.mjs"
+      ]
     }
   }
 }
