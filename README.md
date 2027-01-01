@@ -86,14 +86,35 @@ It renders with the native OpenSCAD on the machine (`OPENSCAD_BIN`, or `openscad
 | Tool | What it does |
 |---|---|
 | `open_target` | Open the mesh to recreate, optionally scaled, rotated, moved or placed on the bed. |
-| `render` | Render a `.scad` file (and what it includes); returns diagnostics with lines and the surface each line made. |
+| `render` | Render a `.scad` file (and what it includes); returns diagnostics with lines, the surface each line made, and the notes in the code placed on the render. |
 | `compare` | Deviation both ways, volume missing/excess, the worst parts by line, hotspots with the nearest code. |
-| `view` | A picture: parts coloured by source line, deviation maps, the target as a ghost; any view, zoomed to a region. |
+| `view` | A picture: parts coloured by source line, deviation maps, the target as a ghost, numbered pins for notes; any view, zoomed to a region or a note. |
 | `section` | Outlines at a plane as circles, rectangles and polygons, a picture, and the target's outline as OpenSCAD. |
 | `trace` | What a line of code makes, or which line made the surface at a point. |
 | `params`, `export_model`, `status` | Customizer parameters, STL export, workspace state. |
 
 Open the same `.scad` in the browser with **Open…** and it follows the agent's edits live. A guide for the workflow is in [skills/recreate-mesh/SKILL.md](skills/recreate-mesh/SKILL.md).
+
+### Notes in the code
+
+To ask for a change at a place on the part, write a note as a comment next to the code that makes it. The agent reads it with its file tools, and `render` places it on the geometry:
+
+```scad
+difference() {
+  cube([40, 20, 6]);
+  // @note 1 at [34, 10, 3]: make this a counterbore for M4
+  translate([30, 10, -1]) cylinder(d = 8, h = 8, $fn = 64);
+}
+translate([0, 0, 6]) cube([6, 20, 14]); // @note 2: round the top edge of this wall
+```
+
+- A note on its own line is about the statement right below it, children included; one at the end of a line is about the statement that starts on that line; one above a module definition is about everything the module makes. Anywhere else (above an assignment, before a closing brace) it is about no code and is found by its point.
+- The head before the colon is optional: the number on the pin, `on target` for a note on the target mesh instead of the model, and `at [x, y, z]` (mm) for the spot it was pinned to. The point picks the copy when the code makes several (a module used twice traces both copies to the same lines) and tells when the code has moved away from it.
+- `render` returns each open note with the code it is about, its pin, the face under the pin read as a shape ("hole Ø8 × 6, axis Z at (30, 10)"), warnings, and which notes are new since the last render; `view { notes: true }` draws the pins and `focus: { note: 1 }` zooms to one.
+- The agent closes a note by rewriting it as `// @done 1: <what was asked> — <what it did>`. Where it is unsure of something that has a place, it asks there: `// @ask 3 at [3, 10, 20]: 6 or 6.35 thick? Assuming 6.`, and the answer goes below as `// @answer 3: 6.35`.
+- Notes are as trustworthy as the file they are in: the agent is told to mention new ones and to work on them when you ask it to.
+
+The browser does not place or write notes yet: that is the next step, clicking a face to write a note above the code that made it.
 
 ### In the browser
 
@@ -110,7 +131,7 @@ Before rendering, the sources are rewritten so every call that makes geometry is
 - Your own `color()` calls are ignored in the traced render (an outer colour would override the ids).
 - A file that does not parse renders untraced; OpenSCAD's error is shown as usual.
 
-Not there yet: `text()` in the WebAssembly engine (no fonts are mounted), multi-file projects in the browser (the MCP tools read includes from disk), a live agent ↔ tab bridge beyond the linked file and `window.scadDesigner`.
+Not there yet: `text()` in the WebAssembly engine (no fonts are mounted), multi-file projects in the browser (the MCP tools read includes from disk), notes in the browser (the MCP tools read them), a live agent ↔ tab bridge beyond the linked file and `window.scadDesigner`.
 
 ## Development
 

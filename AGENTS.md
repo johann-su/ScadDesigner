@@ -6,9 +6,9 @@ A Vite + React + three.js app with a pure TypeScript core, a Node side (native O
 
 | Path | What | Pure? |
 |---|---|---|
-| `src/core/scad/` | OpenSCAD lexer, statement-level parser, source tagging (`instrument.ts`), code ↔ tag lookups (`trace.ts`), log parsing | yes |
+| `src/core/scad/` | OpenSCAD lexer, statement-level parser, source tagging (`instrument.ts`), code ↔ tag lookups (`trace.ts`), notes in the code (`notes.ts`), log parsing | yes |
 | `src/core/mesh/` | Mesh type and utilities, STL/3MF/OBJ readers, STL writer, test primitives | yes |
-| `src/core/analysis/` | Signed distance (BVH), sampling, compare + hotspots, volume difference, sections, OpenSCAD snippets from sections, colour-map fields | yes |
+| `src/core/analysis/` | Signed distance (BVH), sampling, compare + hotspots, volume difference, sections, OpenSCAD snippets from sections, colour-map fields, the face at a point read as a plane or cylinder (`feature.ts`) | yes |
 | `src/core/raster/` | Software rasteriser and PNG encoder for headless pictures | yes |
 | `src/engine/` | Engine interface, render pipeline, WebAssembly worker engine, HTTP engine, render-service wire format and argument check | pipeline/wire yes |
 | `src/workspace/` | The agent-facing workspace (target, render, compare, view, section, trace) as JSON + PNG | yes (engine injected) |
@@ -25,6 +25,7 @@ Keep new logic in `src/core` (or `src/workspace`) with tests, and keep `src/app`
 - **Deviation sign** (`compare.ts`): positive = the model is short of the target (missing material), negative = it overshoots (excess). Used by the stats, hotspots, maps, legends and every tool description.
 - **Render service** (`wire.ts`): accepts only the arguments the pipeline builds and paths inside the job; `wire.test.ts` checks that every job the pipeline makes passes. Add a new argument to both or the native engine breaks over HTTP.
 - **Catalog save-back** (`src/core/catalog/`): a mesh opened from the catalog is the target and is never replaced by source (`saveChoices` adds next to it); a repeat `mode=new` is answered by the catalog with the model it already made, and `saveWithRecovery` saves there as a version instead of failing; the save link is stripped from the address bar on load and never appears in `window.scadDesigner.state()`. The contract itself is print-vault's `docs/integrations/apps.mdx`; if it changes version, `CONTRACT_VERSION` and the client change with it.
+- **Notes in the code** (`notes.ts`): `// @note|@ask|@answer|@done [n] [on target] [at [x, y, z]]: text`, in line or block comments. A note on its own line is about the statement starting right after it (a call, children included, or a module definition); one trailing code is about the outermost call starting on its line; anything else is about no code. A colon inside the text is no head. Unnumbered notes get the next free number for display, and "new since the last render" is keyed on the number written, so adding a note never makes an old one new. The workspace places notes on the render they were read with (`placeNote`), and `view` draws their pins.
 - **3MF reading** (`threemf.ts`): base materials and colour groups resolve to per-triangle RGB; components and build items are flattened with their transforms and the model unit.
 
 ## Testing

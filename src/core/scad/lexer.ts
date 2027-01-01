@@ -1,4 +1,4 @@
-// Tokenizer for OpenSCAD source. It only has to be good enough for the statement-level parser in parse.ts: identifiers, numbers, strings, punctuation and the `<path>` after include/use, each with its source offsets. Comments and whitespace are skipped. It never throws — unknown characters become single-character punctuation and an unterminated string or comment runs to the end of the file — because the editor feeds it half-typed code on every keystroke.
+// Tokenizer for OpenSCAD source. It only has to be good enough for the statement-level parser in parse.ts: identifiers, numbers, strings, punctuation and the `<path>` after include/use, each with its source offsets. Whitespace is skipped; comments are not tokens but are listed apart, with where they sit, for the notes in the code (notes.ts). It never throws — unknown characters become single-character punctuation and an unterminated string or comment runs to the end of the file — because the editor feeds it half-typed code on every keystroke.
 
 export type TokenType = "ident" | "number" | "string" | "punct" | "path" | "eof";
 
@@ -7,6 +7,17 @@ export interface Token {
   value: string;
   start: number;
   end: number;
+}
+
+/** A comment, `// …` or `/* … *\/`, by its offsets (delimiters included). */
+export interface Comment {
+  start: number;
+  end: number;
+  block: boolean;
+  /** Code comes before it on the line it starts on: it trails a statement rather than sitting above one. */
+  afterCode: boolean;
+  /** Start of the first token after it (the source length at the end of the file). */
+  next: number;
 }
 
 export interface LexError {
@@ -18,11 +29,22 @@ const TWO_CHAR = new Set(["==", "!=", "<=", ">=", "&&", "||", "<<", ">>"]);
 const IDENT_START = /[\p{L}_$]/u;
 const IDENT_PART = /[\p{L}\p{N}_$]/u;
 
-export function lex(src: string): { tokens: Token[]; errors: LexError[] } {
+export function lex(src: string): { tokens: Token[]; errors: LexError[]; comments: Comment[] } {
   const tokens: Token[] = [];
   const errors: LexError[] = [];
+  const comments: Comment[] = [];
+  // Comments still waiting for the token after them.
+  let pending = 0;
   let i = 0;
   const n = src.length;
+  const comment = (start: number, end: number, block: boolean) => {
+    const last = tokens[tokens.length - 1];
+    comments.push({ start, end, block, afterCode: !!last && !src.slice(last.end, start).includes("\n"), next: n });
+  };
+  const push = (t: Token) => {
+    for (; pending < comments.length; pending++) comments[pending].next = t.start;
+    tokens.push(t);
+  };
 
   while (i < n) {
     const c = src[i];
@@ -31,10 +53,13 @@ export function lex(src: string): { tokens: Token[]; errors: LexError[] } {
       continue;
     }
     if (c === "/" && src[i + 1] === "/") {
+      const start = i;
       while (i < n && src[i] !== "\n") i++;
+      comment(start, i, false);
       continue;
     }
     if (c === "/" && src[i + 1] === "*") {
+      const start = i;
       const close = src.indexOf("*/", i + 2);
       if (close < 0) {
         errors.push({ message: "unterminated comment", start: i });
@@ -42,6 +67,7 @@ export function lex(src: string): { tokens: Token[]; errors: LexError[] } {
       } else {
         i = close + 2;
       }
+      comment(start, i, true);
       continue;
     }
     const start = i;
@@ -50,7 +76,7 @@ export function lex(src: string): { tokens: Token[]; errors: LexError[] } {
       while (i < n && src[i] !== '"') i += src[i] === "\\" ? 2 : 1;
       if (i >= n) errors.push({ message: "unterminated string", start });
       i = Math.min(i + 1, n);
-      tokens.push({ type: "string", value: src.slice(start, i), start, end: i });
+      push({ type: "string", value: src.slice(start, i), start, end: i });
       continue;
     }
     if (isDigit(c) || (c === "." && isDigit(src[i + 1]))) {
@@ -73,14 +99,14 @@ export function lex(src: string): { tokens: Token[]; errors: LexError[] } {
           }
         }
       }
-      tokens.push({ type: "number", value: src.slice(start, i), start, end: i });
+      push({ type: "number", value: src.slice(start, i), start, end: i });
       continue;
     }
     if (IDENT_START.test(c)) {
       i++;
       while (i < n && IDENT_PART.test(src[i])) i++;
       const value = src.slice(start, i);
-      tokens.push({ type: "ident", value, start, end: i });
+      push({ type: "ident", value, start, end: i });
       // include <path> / use <path>: the path is not an expression, it may contain any character but '>'.
       if (value === "include" || value === "use") {
         let j = i;
@@ -90,7 +116,7 @@ export function lex(src: string): { tokens: Token[]; errors: LexError[] } {
           const stop = close < 0 ? n : close + 1;
           const line = src.indexOf("\n", j);
           if (close >= 0 && (line < 0 || close < line)) {
-            tokens.push({ type: "path", value: src.slice(j + 1, close), start: j, end: stop });
+            push({ type: "path", value: src.slice(j + 1, close), start: j, end: stop });
             i = stop;
           }
         }
@@ -99,15 +125,15 @@ export function lex(src: string): { tokens: Token[]; errors: LexError[] } {
     }
     const two = src.slice(i, i + 2);
     if (TWO_CHAR.has(two)) {
-      tokens.push({ type: "punct", value: two, start, end: i + 2 });
+      push({ type: "punct", value: two, start, end: i + 2 });
       i += 2;
       continue;
     }
-    tokens.push({ type: "punct", value: c, start, end: i + 1 });
+    push({ type: "punct", value: c, start, end: i + 1 });
     i++;
   }
-  tokens.push({ type: "eof", value: "", start: n, end: n });
-  return { tokens, errors };
+  push({ type: "eof", value: "", start: n, end: n });
+  return { tokens, errors, comments };
 }
 
 function isDigit(c: string | undefined): boolean {

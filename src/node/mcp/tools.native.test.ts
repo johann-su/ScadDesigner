@@ -35,13 +35,8 @@ translate([0, 0, 6]) cube([6, 20, 14]);
 
 type Content = { type: string; text?: string; data?: string };
 
-test("open_target → render → compare → fix → compare, through the MCP handler", { skip, timeout: 120_000 }, async () => {
-  const dir = await mkdtemp(join(tmpdir(), "scad-designer-test-"));
-  const target = await renderProject(engine, { files: { "t.scad": TARGET }, main: "t.scad" }, { trace: false });
-  await writeFile(join(dir, "target.stl"), writeBinaryStl(target.mesh!));
-  const scad = join(dir, "part.scad");
-  await writeFile(scad, ATTEMPT);
-
+/** A fresh MCP server and a way to call its tools; a tool error fails the test. */
+function session() {
   const handle = createHandler({ name: "t", version: "0", instructions: INSTRUCTIONS }, createTools(engine));
   let id = 0;
   const tool = async (name: string, args: object = {}) => {
@@ -52,6 +47,22 @@ test("open_target → render → compare → fix → compare, through the MCP ha
     return r.result.content;
   };
   const data = (content: Content[]) => JSON.parse(content.find((c) => c.type === "text")!.text!);
+  return { tool, data };
+}
+
+async function targetFile(dir: string): Promise<string> {
+  const target = await renderProject(engine, { files: { "t.scad": TARGET }, main: "t.scad" }, { trace: false });
+  const path = join(dir, "target.stl");
+  await writeFile(path, writeBinaryStl(target.mesh!));
+  return path;
+}
+
+test("open_target → render → compare → fix → compare, through the MCP handler", { skip, timeout: 120_000 }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scad-designer-test-"));
+  await targetFile(dir);
+  const scad = join(dir, "part.scad");
+  await writeFile(scad, ATTEMPT);
+  const { tool, data } = session();
 
   const opened = data(await tool("open_target", { path: join(dir, "target.stl") }));
   assert.deepEqual(opened.bounds.size, [40, 20, 20]);
@@ -87,4 +98,92 @@ test("open_target → render → compare → fix → compare, through the MCP ha
   const traced = data(await tool("trace", { point: [34, 10, 3] }));
   assert.equal(traced.line, 3);
   assert.match(traced.call, /^cylinder/);
+});
+
+const NOTED = `plate = 6;
+module hole(x) {
+  // @note 2 at [31.5, -10, 2]: only this copy gets a countersink
+  translate([x, -10, -1]) cylinder(d = 3, h = 8, $fn = 32);
+}
+// @note 6 on target at [34, 10, 3]: a bearing seat, keep it exact
+difference() {
+  cube([40, 20, plate]);
+  // @note 1 at [34, 10, 3]: make this a counterbore for M4
+  translate([30, 10, -1]) cylinder(d = 8, h = 8, $fn = 64);
+}
+translate([0, 0, 6]) cube([6, 20, 14]); // @note: round the top edge of this wall
+difference() { translate([0, -15, 0]) cube([40, 10, 4]); hole(8); hole(30); }
+// @ask 4 at [3, 10, 20]: is the wall 6 or 6.35 thick? Assuming 6.
+// @answer 4: 6.35, a quarter inch
+// @done 5: make the plate 6 thick — it is
+// @note 9 at [1, 2]: broken
+`;
+
+test("notes in the code come back from render placed on the geometry, and new ones are flagged once", { skip, timeout: 120_000 }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scad-designer-test-"));
+  const scad = join(dir, "part.scad");
+  await writeFile(scad, NOTED);
+  const lineOf = (src: string, text: string) => src.split("\n").findIndex((l) => l.includes(text)) + 1;
+  const { tool, data } = session();
+  data(await tool("open_target", { path: await targetFile(dir) }));
+
+  const { notes } = data(await tool("render", { path: scad }));
+  assert.deepEqual(notes.open.map((n: { id: number }) => n.id), [2, 6, 1, 7]);
+  assert.deepEqual(notes.answered.map((n: { id: number; answer: string }) => [n.id, n.answer]), [[4, "6.35, a quarter inch"]]);
+  assert.deepEqual([notes.waiting, notes.done], [[], 1]);
+  assert.deepEqual(notes.problems.map((p: { line: number }) => p.line), [lineOf(NOTED, "@note 9")]);
+  assert.deepEqual([...notes.new].sort(), [1, 2, 4, 6, 7]);
+  const byId = (id: number) => [...notes.open, ...notes.answered].find((n: { id: number }) => n.id === id);
+  type Surface = { kind: string; role?: string; diameter?: number; center?: number[]; normal?: number[]; offset?: number; summary: string };
+  const close = (a: number[], b: number[], tol = 0.01) => a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) <= tol);
+  const isHole = (s: Surface, d: number, axisAt: [number, number]) => s.kind === "cylinder" && s.role === "hole" && Math.abs(s.diameter! - d) <= 0.01 && close(s.center!.slice(0, 2), axisAt);
+
+  // On the bore: the line below it, and the face is read as the hole it is.
+  const bore = byId(1);
+  assert.deepEqual([bore.code.line, bore.code.found], [lineOf(NOTED, "translate([30, 10, -1])"), "below the note"]);
+  assert.match(bore.code.call, /^translate/);
+  assert.ok(close(bore.pin, [34, 10, 3]), String(bore.pin));
+  assert.ok(isHole(bore.surface, 8, [30, 10]), bore.surface.summary);
+  assert.equal(bore.warning, undefined);
+
+  // In a module used twice: both copies share the line, the point picks the copy meant.
+  const copy = byId(2);
+  assert.deepEqual([copy.code.line, copy.code.inModule, copy.pieces], [4, "hole", 2]);
+  assert.ok(isHole(copy.surface, 3, [30, -10]), copy.surface.summary);
+
+  // On the target: placed on the target mesh, with the model code nearest it.
+  const seat = byId(6);
+  assert.equal(seat.on, "target");
+  assert.ok(isHole(seat.surface, 8, [30, 10]), seat.surface.summary);
+  assert.deepEqual([seat.code.line, seat.code.found], [lineOf(NOTED, "translate([30, 10, -1])"), "by its point"]);
+
+  // Written by hand at the end of a line, without a number or a point.
+  const wall = byId(7);
+  assert.deepEqual([wall.numbered, wall.code.line], [false, lineOf(NOTED, "cube([6, 20, 14])")]);
+  assert.ok(wall.pin && wall.surface);
+
+  // A question below everything: about no code, found by its point on the wall's top.
+  const ask = byId(4);
+  assert.equal(ask.code.line, lineOf(NOTED, "cube([6, 20, 14])"));
+  assert.ok(ask.surface.kind === "plane" && close(ask.surface.normal, [0, 0, 1]) && Math.abs(ask.surface.offset - 20) <= 0.01, ask.surface.summary);
+  assert.match(ask.warning, /about no code/);
+
+  const status = data(await tool("status"));
+  assert.deepEqual(status.notes, { open: 4, answered: 1, waiting: 0, done: 1, problems: 1 });
+
+  const pic = await tool("view", { notes: true, focus: { note: 1 }, width: 320, height: 240 });
+  assert.equal(pic[0].type, "image");
+  assert.deepEqual(data(pic).legend.notes.map((n: { id: number }) => n.id), [2, 6, 1, 7, 4]);
+
+  // A note added since: the only new one at the next render.
+  await writeFile(scad, NOTED.replace("difference() {\n  cube([40, 20, plate]);", "difference() {\n  // @note 8: thinner plate\n  cube([40, 20, plate]);"));
+  const again = data(await tool("render")).notes;
+  assert.deepEqual(again.new, [8]);
+  assert.equal(again.open.find((n: { id: number }) => n.id === 8).code.line, lineOf(NOTED, "cube([40, 20, plate])") + 1);
+
+  // A render that fails still lists the notes, with their code and without a place.
+  await writeFile(scad, "// @note 1: fix me\ncube([1, 2, 3]\n");
+  const failed = data(await tool("render"));
+  assert.equal(failed.ok, false);
+  assert.match(failed.notes.open[0].warning, /render failed/);
 });

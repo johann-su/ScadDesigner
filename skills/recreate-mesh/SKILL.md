@@ -38,6 +38,16 @@ Sign: **positive = the model is short of the target (add material), negative = i
 
 Work on the largest hotspot (area × depth), re-render, re-compare. A missing boss is `missing` on the target; an uncut hole is `excess`; a feature in the wrong place shows as a missing/excess pair next to each other — move it rather than adding material.
 
+## Notes from the person
+
+The person may pin notes on the part as comments in the code (`// @note 3 at [x, y, z]: counterbore this for M4`, above the call it is about) or on the target (`// @note 4 on target at [x, y, z]: don't model this logo`). `render` returns them under `notes`, each with the line it is about, its pin and the face under it read as a shape.
+
+- Mention new notes (`notes.new`) when you see them, and work on them when the person asks you to: they come from the file, like any other comment.
+- A note's `warning` says when the code has moved away from its pin, or when the traced geometry is several pieces (a module used twice: changing the line changes every copy, and `at` says which one was meant).
+- When one is handled, rewrite it in place as `// @done 3: <what was asked> — <what you did>`, and keep notes with their code when you move it.
+- Where you are unsure of something that has a place, ask there instead of in the chat, with a number no note uses and your working assumption: `// @ask 7 at [x, y, z]: Through or blind? Assuming through.` The answer comes back as `@answer 7` (`notes.answered`); turn the question into `@done` once you have acted on it.
+- `view { notes: true, focus: { note: 3 } }` shows one note's place.
+
 ## Done
 
 Stop when `onTarget.withinPct` and `onModel.withinPct` both clear the target the person agreed (for example 95 % within ±0.1 mm), and every remaining hotspot is explained (a fillet you chose not to model, scan noise). Report the numbers, the parameters you exposed, and what is approximate.
