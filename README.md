@@ -84,7 +84,7 @@ claude mcp add scad-designer -- npx tsx /path/to/ScadDesigner/src/node/mcp/main.
 codex mcp add scad-designer -- npx tsx /path/to/ScadDesigner/src/node/mcp/main.ts    # Codex
 ```
 
-It renders with the native OpenSCAD on the machine (`OPENSCAD_BIN`, or `openscad` on the `PATH`) and the bundled BOSL2 (run `npm run fetch:openscad` once; `status` lists it under the engine's libraries). The agent edits `.scad` files with its own file tools and uses these:
+It renders with the native OpenSCAD on the machine (`OPENSCAD_BIN`, or `openscad` on the `PATH`) and the bundled BOSL2 (run `npm run fetch:openscad` once; `status` lists it under the engine's libraries). The agent edits `.scad` files with its own file tools or with `read_file`/`edit_file`, and uses these:
 
 | Tool | What it does |
 |---|---|
