@@ -15,7 +15,7 @@ import { connectedPieces, growFace, meshAdjacency, type MeshAdjacency } from "@/
 import { meshTopology, nearestEdge, type MeshTopology } from "@/core/analysis/topology";
 import { describeAt, notePins, placeNote, type NoteModel, type PlaceContext, type PlacedNote } from "@/core/analysis/place-notes";
 import { wallAt } from "@/core/analysis/measure";
-import { checkPrintability, type PrintIssue, type PrintSettings } from "@/core/analysis/printability";
+import { checkPrintability, solidPieces, type PrintIssue, type PrintSettings } from "@/core/analysis/printability";
 import { parameterVariants } from "./param-check";
 import { clearanceBetween, splitPieces, type Clearance } from "@/core/analysis/clearance";
 import { isolateStatement, topStatements } from "@/core/scad/code-tools";
@@ -298,7 +298,7 @@ export class Workspace {
     highlight?: number[];
     /** Notes to show, pinned and with what each is on lit up in its colour: true for every open note and question, or the numbers of the ones to show (done ones too, in grey). Focusing a note shows it alone unless notes says otherwise. */
     notes?: boolean | number[];
-    /** Tint where the last printability check found problems: red for errors, orange for warnings, yellow for minor ones. */
+    /** Tint where the last FDM check found problems: red for errors, orange for warnings. */
     issues?: boolean;
     /** Cut the picture open at a plane: an axis cut (keep "below" — the default — or "above" the coordinate), or any plane by a point and a normal, cutting away the side the normal points to. Cut faces are hatched in each part's colour, with the outline at the cut drawn over them. */
     cut?: { axis: "x" | "y" | "z"; at: number; keep?: "below" | "above" } | { origin: Vec3; normal: Vec3 };
@@ -618,20 +618,20 @@ export class Workspace {
     if (!last) throw new WorkspaceError("Run check_print first: issues shows where its problems are.");
     const current = last.on === "model" ? this.model?.output.mesh : this.target?.mesh;
     if (current !== last.mesh) return `The ${last.on} changed since the last check_print: run it again to see its problems.`;
-    const palette: Record<PrintIssue["severity"], RGB> = { error: [0.85, 0.12, 0.12], warning: [0.96, 0.52, 0.08], info: [0.95, 0.82, 0.18] };
+    const palette: Record<PrintIssue["severity"], RGB> = { error: [0.85, 0.12, 0.12], warning: [0.96, 0.52, 0.08] };
     const index: Partial<Record<PrintIssue["severity"], number>> = {};
     const mask = last.on === "model" ? (lit.model ??= new Uint8Array(last.mesh.indices.length / 3)) : (lit.target ??= new Uint8Array(last.mesh.indices.length / 3));
     const notes = lit.colors.length;
-    // Minor ones first, so a worse one over the same triangles wins; a note's tint stays.
+    // Warnings first, so an error over the same triangles wins; a note's tint stays.
     for (const issue of [...last.issues].reverse()) {
       if (!issue.tris) continue;
       const n = (index[issue.severity] ??= (lit.colors.push(palette[issue.severity]), lit.colors.length));
       for (const f of issue.tris) if (!mask[f] || mask[f] > notes) mask[f] = n;
     }
-    return { on: last.on, red: "errors", orange: "warnings", yellow: "minor (info)", shown: last.issues.filter((i) => i.tris).length };
+    return { on: last.on, red: "errors", orange: "warnings", shown: last.issues.filter((i) => i.tris).length };
   }
 
-  /** Whether the model (or the target) prints as it stands: see printability.ts. Errors and warnings come in full with where they are and, on the model, the code that made them; minor ones are grouped. */
+  /** Whether the model (or the target) prints on an FDM printer as it stands: see printability.ts. Each problem comes with where it is and, on the model, the code that made it. */
   checkPrint(opts: { on?: "model" | "target"; settings?: Partial<PrintSettings> } = {}) {
     const on = opts.on ?? (this.model?.output.mesh ? "model" : "target");
     const geom = on === "target" ? this.requireTarget() : this.requireModel();
@@ -646,30 +646,22 @@ export class Workspace {
       const top = [...count.entries()].sort((a, b) => b[1] - a[1])[0];
       return top ? { code: this.siteRef(top[0]) } : {};
     };
-    const serious = report.issues.filter((i) => i.severity !== "info").map(({ tris, ...rest }) => ({ ...rest, ...codeOf(tris) }));
-    const minor = new Map<string, { kind: string; count: number; example: string; at: Vec3[] }>();
-    for (const i of report.issues.filter((x) => x.severity === "info")) {
-      const g = minor.get(i.kind) ?? { kind: i.kind, count: 0, example: i.message, at: [] };
-      g.count++;
-      if (i.at && g.at.length < 3) g.at.push(i.at);
-      minor.set(i.kind, g);
-    }
+    const issues = report.issues.map(({ tris, ...rest }) => ({ ...rest, ...codeOf(tris) }));
+    const errors = issues.filter((i) => i.severity === "error").length;
     return {
       ok: report.ok,
       on,
-      verdict: report.ok ? (serious.length ? `prints, with ${serious.length} warning${serious.length === 1 ? "" : "s"}` : "prints as it stands") : `won't print as it stands: ${serious.filter((i) => i.severity === "error").length} error${serious.filter((i) => i.severity === "error").length === 1 ? "" : "s"}`,
+      verdict: report.ok ? (issues.length ? `prints, with ${issues.length} warning${issues.length === 1 ? "" : "s"}` : "prints as it stands") : `won't print as it stands: ${errors} error${errors === 1 ? "" : "s"}`,
       settings: report.settings,
       size: report.size,
-      contactArea: report.contactArea,
       pieces: report.pieces,
-      issues: serious,
-      ...(minor.size ? { minor: [...minor.values()] } : {}),
-      next: "view { issues: true } tints where they are; focus on an issue's min/max to look closer.",
+      issues,
+      ...(issues.length ? { next: "view { issues: true } tints where they are; focus on an issue's min/max to look closer." } : {}),
     };
   }
 
-  /** Render the design across its customizer parameters (each at the ends of its range, each option, each switch flipped, all at min, all at max, a few mixes) and say which values break it: OpenSCAD errors, nothing rendered, a mesh that isn't closed, new print problems, new warnings, or no effect at all. The last render is left as it is. */
-  async checkParameters(project: Project, opts: { only?: string[]; combinations?: number; max?: number; settings?: Partial<PrintSettings>; signal?: AbortSignal } = {}) {
+  /** Render the design across its customizer parameters (each at the ends of its range, each option, each switch flipped, all at min, all at max, a few mixes) and say which values break it: OpenSCAD errors, nothing rendered, a part that comes apart or joins up, a mesh that isn't closed, new OpenSCAD warnings, or no effect at all — for any process. With `fdm`, also the FDM check's new problems. The last render is left as it is. */
+  async checkParameters(project: Project, opts: { only?: string[]; combinations?: number; max?: number; fdm?: boolean; settings?: Partial<PrintSettings>; signal?: AbortSignal } = {}) {
     const started = performance.now();
     const params = await customizerParams(this.engine, project, opts.signal);
     if (params.length === 0) throw new WorkspaceError("The file has no customizer parameters: variables at the top, before the first module or geometry, with a range comment like width = 40; // [10:5:100].");
@@ -681,12 +673,14 @@ export class Workspace {
       const errors = out.diagnostics.filter((d) => d.severity === "error").map((d) => `${d.line ? `line ${d.line}: ` : ""}${d.message}`);
       const warnings = out.diagnostics.filter((d) => d.severity === "warning").map((d) => `${d.line ? `line ${d.line}: ` : ""}${d.message}`);
       if (!out.ok || !out.mesh || out.mesh.indices.length === 0) return { rendered: false as const, errors: errors.length ? errors : ["nothing was rendered"], warnings };
-      const print = checkPrintability(out.mesh, { settings: opts.settings, samples: 1500 });
-      return { rendered: true as const, errors, warnings, size: print.size, volume: openEdgeCount(out.mesh) === 0 ? round(volume(out.mesh), 1) : null, triangles: out.mesh.indices.length / 3, print };
+      const mesh = out.mesh;
+      const open = openEdgeCount(mesh);
+      const print = opts.fdm ? checkPrintability(mesh, { settings: opts.settings, samples: 1500 }) : null;
+      return { rendered: true as const, errors, warnings, size: boundsSize(bounds(mesh)).map((v) => round(v, 2)), volume: open === 0 ? round(volume(mesh), 1) : null, triangles: mesh.indices.length / 3, open, pieces: solidPieces(mesh).length, print };
     };
     const base = await run({});
     if (!base.rendered) throw new WorkspaceError(`The design doesn't render with its own values: ${base.errors.join("; ")}`);
-    const baseKinds = new Set(base.print.issues.filter((i) => i.severity !== "info").map((i) => `${i.severity} ${i.kind}`));
+    const baseKinds = new Set((base.print?.issues ?? []).map((i) => `${i.severity} ${i.kind}`));
     const results = [];
     for (const v of variants) {
       const r = await run(v.set);
@@ -694,23 +688,28 @@ export class Workspace {
         results.push({ label: v.label, verdict: "fails", errors: r.errors.slice(0, 3) });
         continue;
       }
-      const fresh = r.print.issues.filter((i) => i.severity !== "info" && !baseKinds.has(`${i.severity} ${i.kind}`));
+      const problems: string[] = [];
+      const opened = r.open > 0 && base.open === 0;
+      if (r.pieces !== base.pieces) problems.push(r.pieces > base.pieces ? `it comes apart: ${r.pieces} pieces instead of ${base.pieces}` : `pieces join up: ${r.pieces} instead of ${base.pieces}`);
+      const fresh = (r.print?.issues ?? []).filter((i) => !baseKinds.has(`${i.severity} ${i.kind}`));
       const newWarnings = r.warnings.filter((w) => !base.warnings.includes(w));
       const same = r.triangles === base.triangles && r.volume === base.volume && JSON.stringify(r.size) === JSON.stringify(base.size);
-      const verdict = r.errors.length ? "fails" : fresh.some((i) => i.severity === "error") ? "breaks the print" : fresh.length ? "print warnings" : newWarnings.length ? "OpenSCAD warnings" : same && Object.keys(v.set).length === 1 ? "no effect at the other values" : "ok";
+      const verdict = r.errors.length ? "fails" : problems.length ? "breaks the part" : fresh.some((i) => i.severity === "error") ? "won't print" : opened ? "not closed" : fresh.length ? "print warnings" : newWarnings.length ? "OpenSCAD warnings" : same && Object.keys(v.set).length === 1 ? "no effect at the other values" : "ok";
       results.push({
         label: v.label,
         verdict,
         size: r.size,
         ...(r.errors.length ? { errors: r.errors.slice(0, 3) } : {}),
+        ...(problems.length ? { problems } : {}),
+        ...(opened ? { open: `${r.open} open edges: geometry that doesn't quite join (slicers close small gaps)` } : {}),
         ...(fresh.length ? { print: dedupe(fresh).slice(0, 3).map((i) => ({ severity: i.severity, kind: i.kind, message: i.message, ...(i.min ? { min: i.min, max: i.max } : {}) })) } : {}),
         ...(newWarnings.length ? { warnings: newWarnings.slice(0, 3) } : {}),
       });
     }
     const bad = results.filter((r) => r.verdict !== "ok");
     return {
-      summary: bad.length ? `${bad.length} of ${results.length} variants need a look: ${[...new Set(bad.map((r) => r.verdict))].join(", ")}.` : `All ${results.length} variants render and print as well as the file's own values.`,
-      baseline: { size: base.size, volume: base.volume, print: base.print.ok ? (baseKinds.size ? `prints, with ${[...baseKinds].join(", ")}` : "prints") : `won't print: ${[...baseKinds].join(", ")}` },
+      summary: bad.length ? `${bad.length} of ${results.length} variants need a look: ${[...new Set(bad.map((r) => r.verdict))].join(", ")}.` : `All ${results.length} variants render as well as the file's own values.`,
+      baseline: { size: base.size, volume: base.volume, pieces: base.pieces, ...(base.open ? { open: `${base.open} open edges` } : {}), ...(base.print ? { fdm: base.print.ok ? (baseKinds.size ? `prints, with ${[...baseKinds].join(", ")}` : "prints") : `won't print: ${[...baseKinds].join(", ")}` } : {}) },
       renders: results.length + 1,
       seconds: round((performance.now() - started) / 1000, 1),
       results: results.map((r) => (r.verdict === "ok" && "size" in r ? { label: r.label, verdict: r.verdict, size: r.size } : r)),

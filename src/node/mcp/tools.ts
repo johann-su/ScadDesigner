@@ -25,7 +25,7 @@ Tools:
 - open_target: the mesh to recreate or measure. place: "bed" stands it on Z=0 centred on X/Y, usually the frame to model in.
 - compare: how far the model is from the target, both ways: statistics, the worst parts by line, hotspots of missing or excess material with the code nearest each, and the volume difference.
 - clearance: the room between parts — the pieces of a print-in-place render, the model and the target, or an assembly's statements rendered on their own — with the smallest gap, overlaps, tight spots and their code. view { cut } cuts the picture open at a plane to see inside.
-- check_print: will it print as it stands (closed, fits the printer, nothing floating, enough on the bed, overhangs, thin walls), each problem with where it is and the code that made it. check_parameters: render across the customizer parameters (ends of ranges, options, switches, mixes) and say which values break it or do nothing.
+- check_parameters: render across the customizer parameters (ends of ranges, options, switches, mixes) and say which values break the part or do nothing. check_print: for a part printed with filament (FDM), the basic checks (closed, fits, nothing floating, overhangs, thin walls), each problem with where it is and the code that made it.
 - note: close a note as done, or ask a question pinned at a point, without editing files yourself.
 - Code: read_file (with line numbers, a page at a time), outline (includes, parameters, modules, functions and what each file makes), search and find_symbol (a definition and its uses) read the project; edit_file (exact replacements of text you have read, all or none) and write_file (whole files) change it, each followed by OpenSCAD's quick check with the lines of any errors. The project is the .scad file rendered last and its folder, or the code passed as source. With file tools of your own you can edit the files directly instead.
 - params, export_model, close_target (forget a target from an earlier task), status.
@@ -247,7 +247,7 @@ export function createTools(engine: Engine, ws = new Workspace(engine), skills: 
         focus: { type: "object", description: "{min:[x,y,z], max:[x,y,z]}, {center:[x,y,z], radius} or {note: n}." },
         highlight_lines: { type: "array", items: { type: "integer" } },
         notes: { description: "true: every open note and question; or a list of note numbers to show only those (done ones too, in grey). Each is pinned and what it is on is lit in its colour (a face tinted, an edge drawn as a line)." },
-        issues: { type: "boolean", description: "Tint where the last check_print found problems: red errors, orange warnings, yellow minor ones." },
+        issues: { type: "boolean", description: "Tint where the last check_print found problems: red errors, orange warnings." },
         cut: { type: "object", description: 'Cut the picture open at a plane, to see inside interlocking parts and mechanisms: {axis: "x"|"y"|"z", at, keep: "below"|"above"} (default keep below: the side past at is cut away) or {origin: [x,y,z], normal: [x,y,z]} (the side the normal points to is cut away). Cut faces are hatched in each part\'s colour with the outline at the cut drawn over them; without a view it looks into the cut.' },
         width: { type: "integer" },
         height: { type: "integer" },
@@ -379,13 +379,13 @@ export function createTools(engine: Engine, ws = new Workspace(engine), skills: 
       name: "check_print",
       title: "Will it print",
       description:
-        'Check whether the model (or the target, on: "target") prints as it stands, on its lowest point: a mesh that isn\'t closed, a part bigger than the build volume, pieces starting in mid-air, too little contact with the bed, overhangs past max_overhang degrees from vertical (a 45° chamfer prints; flat ceilings up to 10 mm are bridges), walls under two extrusion lines (min_wall) and skins under two layers. Each error and warning comes with where it is (at, min, max) and the code that made it; minor ones (small overhangs such as the top of a small horizontal hole, bridges, cavities) are grouped. Settings default to a 0.4 mm nozzle, 0.2 mm layers and a 220 × 220 × 250 mm printer. view { issues: true } shows where they are.',
+        'For a part printed on an FDM (filament) printer: the basic checks for the model (or the target, on: "target") standing on its lowest point: it fits the build volume, no piece starts in mid-air, no overhang past max_overhang from vertical (default 60°, where OrcaSlicer adds support; flat ceilings up to 10 mm bridge, narrow ones such as the top of a horizontal hole print with a little sag), no wall under two extrusion lines or skin under one layer; and whether the mesh is closed. Each problem comes with where it is (at, min, max) and the code that made it; view { issues: true } shows them. Only for FDM: resin printing and machining have other rules. Settings default to a 0.4 mm nozzle, 0.2 mm layers and a 220 × 220 × 250 mm printer.',
       inputSchema: obj({
         on: { type: "string", enum: ["model", "target"] },
         build_volume: vec3("The printer's build volume, mm."),
         nozzle: { type: "number", description: "Nozzle diameter, mm (default 0.4)." },
         layer_height: { type: "number", description: "Layer height, mm (default 0.2)." },
-        max_overhang: { type: "number", description: "Steepest overhang printed without support, degrees from vertical (default 45)." },
+        max_overhang: { type: "number", description: "Steepest overhang printed without support, degrees from vertical (default 60)." },
         min_wall: { type: "number", description: "Thinnest wall to allow, mm (default two lines: 2 × nozzle)." },
       }),
       annotations: { readOnlyHint: true },
@@ -424,18 +424,19 @@ export function createTools(engine: Engine, ws = new Workspace(engine), skills: 
       name: "check_parameters",
       title: "Does it stay good across its parameters",
       description:
-        "Render the project across its customizer parameters and say which values break it: each number with a range at its minimum and maximum, each option of a dropdown, each switch flipped, all ranged numbers at their minimum and at their maximum, and a few random mixes. A variant fails (OpenSCAD errors, nothing rendered), breaks the print (new errors from the print check: a floating piece, a wall too thin to print, too big), gets print or OpenSCAD warnings, or has no effect with the other parameters at their values (one that changes nothing, or only matters together with another). Numbers without a range can't be checked and are listed. parameters limits it to some; max_renders caps the variants (default 30). Each variant is a full render: a slow model takes a while. The last render is left as it is.",
+        "Render the project across its customizer parameters and say which values break it: each number with a range at its minimum and maximum, each option of a dropdown, each switch flipped, all ranged numbers at their minimum and at their maximum, and a few random mixes. A variant fails (OpenSCAD errors, nothing rendered), breaks the part (it comes apart into pieces or pieces join up), is not closed (geometry that doesn't quite join; slicers close small gaps), gets new OpenSCAD warnings, or has no effect with the other parameters at their values (one that changes nothing, or only matters together with another). fdm: true also runs check_print on each variant (won't print, print warnings), for a part printed with filament. Numbers without a range can't be checked and are listed. parameters limits it to some; max_renders caps the variants (default 30). Each variant is a full render: a slow model takes a while. The last render is left as it is.",
       inputSchema: obj({
         parameters: { type: "array", items: { type: "string" }, description: "Only these parameters (default all)." },
         combinations: { type: "integer", description: "Random mixes of all parameters (default 3)." },
         max_renders: { type: "integer", description: "Most variants to render (default 30)." },
+        fdm: { type: "boolean", description: "Also run check_print on each variant, with its default printer." },
       }),
       annotations: { readOnlyHint: true },
       run: (args) =>
         guard(async () => {
           if (args.parameters !== undefined && !(Array.isArray(args.parameters) && args.parameters.every((p) => typeof p === "string"))) throw new ToolError("parameters must be a list of parameter names");
           const project = await session.current();
-          return [json(await ws.checkParameters(project, { only: args.parameters as string[] | undefined, combinations: optNumber(args, "combinations"), max: optNumber(args, "max_renders") }))];
+          return [json(await ws.checkParameters(project, { only: args.parameters as string[] | undefined, combinations: optNumber(args, "combinations"), max: optNumber(args, "max_renders"), fdm: args.fdm === true }))];
         }),
     },
     {

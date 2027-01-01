@@ -43,7 +43,7 @@ Work on the largest hotspot (area × depth), re-render, re-compare. A missing bo
 
 ## Done
 
-Stop when `onTarget.withinPct` and `onModel.withinPct` both reach the level the person agreed to (for example 95 % within ±0.1 mm), and every remaining hotspot is explained (a fillet you chose not to model, scan noise). Then `check_parameters`: the parameters you exposed should work across their ranges. `check_print` says whether it prints as it stands. Report the numbers, the parameters you exposed and what is approximate.
+Stop when `onTarget.withinPct` and `onModel.withinPct` both reach the level the person agreed to (for example 95 % within ±0.1 mm), and every remaining hotspot is explained (a fillet you chose not to model, scan noise). Then `check_parameters`: the parameters you exposed should work across their ranges (and `check_print`, for a part printed with filament). Report the numbers, the parameters you exposed and what is approximate.
 
 ## Notes from the person
 

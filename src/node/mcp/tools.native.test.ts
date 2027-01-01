@@ -606,7 +606,7 @@ test("check_print finds a floating piece and an overhang, names their code, and 
   assert.equal(data(await tool("check_print", { nozzle: 0.25 })).issues.some((i: { kind: string }) => i.kind === "thin-wall"), false);
 });
 
-test("check_parameters finds the values that break the print, a parameter that does nothing, and one it can't check", { skip, timeout: 240_000 }, async () => {
+test("check_parameters finds the values that break the part, a parameter that does nothing, and one it can't check; with fdm, the print problems too", { skip, timeout: 240_000 }, async () => {
   const { tool, data } = session();
   data(await tool("render", { source: `width = 40; // [20:5:100]
 t = 3; // [0.1:0.1:6]
@@ -623,12 +623,17 @@ if (rounded) translate([width, 10, 0]) cylinder(d = 20, h = t, $fn = 48);
   const verdict = (label: string) => r.results.find((x: { label: string }) => x.label === label)?.verdict;
   assert.equal(verdict("width = 100"), "ok");
   assert.equal(verdict("rounded = true"), "ok");
-  assert.equal(verdict("t = 0.1"), "breaks the print");
-  assert.equal(verdict("lift = 5"), "breaks the print");
+  // Lifted off the plate, the block comes apart from it: wrong for any process. A thin plate is only a print problem.
+  assert.equal(verdict("lift = 5"), "breaks the part");
+  assert.match(r.results.find((x: { label: string }) => x.label === "lift = 5").problems[0], /comes apart: 2 pieces instead of 1/);
+  assert.equal(verdict("t = 0.1"), "ok");
   assert.equal(verdict("unused = 9"), "no effect at the other values");
-  assert.match(r.results.find((x: { label: string }) => x.label === "lift = 5").print[0].message, /mid-air, 8 mm above the bed/);
   assert.deepEqual(r.notChecked.map((n: { name: string }) => n.name), ["free"]);
-  assert.match(r.summary, /variants need a look: .*breaks the print.*no effect/);
+  assert.match(r.summary, /variants need a look: .*breaks the part.*no effect/);
+  const fdm = data(await tool("check_parameters", { parameters: ["t"], fdm: true }));
+  const thin = fdm.results.find((x: { label: string }) => x.label === "t = 0.1");
+  assert.equal(thin.verdict, "print warnings");
+  assert.match(thin.print[0].message, /skin 0\.1 mm thick, thinner than one 0\.2 mm layer/);
   // The last render is untouched.
   assert.equal(data(await tool("status")).lastRender.triangles, before);
 });
