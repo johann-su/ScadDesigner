@@ -21,6 +21,8 @@ export interface RayHit {
   t: number;
   /** +1 when the ray enters the solid at this hit, -1 when it leaves. */
   enter: 1 | -1;
+  /** The triangle hit. */
+  tri: number;
 }
 
 const EPS = 1e-5;
@@ -89,7 +91,7 @@ export class SurfaceQuery {
     const out: RayHit[] = hits.map((h) => {
       const f = h.faceIndex;
       const facing = this.faceNormals[3 * f] * dir[0] + this.faceNormals[3 * f + 1] * dir[1] + this.faceNormals[3 * f + 2] * dir[2];
-      return { t: h.distance, enter: facing < 0 ? 1 : -1 };
+      return { t: h.distance, enter: facing < 0 ? 1 : -1, tri: f };
     });
     out.sort((a, b) => a.t - b.t);
     return out;

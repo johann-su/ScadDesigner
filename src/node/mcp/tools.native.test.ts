@@ -585,3 +585,50 @@ test("code that includes BOSL2 renders with the bundled copy, the one the browse
   assert.ok(out.volume < 3990 && out.volume > 3800, `volume ${out.volume}`);
   assert.ok(data(await tool("status")).engine.libraries.some((l: string) => l.startsWith("BOSL2")));
 });
+
+test("check_print finds a floating piece and an overhang, names their code, and view tints them", { skip, timeout: 120_000 }, async () => {
+  const { tool, data } = session();
+  data(await tool("render", { source: "cube([10, 10, 20]);\ntranslate([-15, -15, 20]) cube([40, 40, 3]);\ntranslate([40, 0, 10]) cube([5, 5, 5]);\n" }));
+  const r = data(await tool("check_print", {}));
+  assert.equal(r.ok, false);
+  assert.match(r.verdict, /won't print as it stands: 1 error/);
+  const floating = r.issues.find((i: { kind: string }) => i.kind === "floating");
+  assert.deepEqual([floating.severity, floating.code.line, floating.min, floating.max], ["error", 3, [40, 0, 10], [45, 5, 15]]);
+  const over = r.issues.find((i: { kind: string }) => i.kind === "overhang");
+  assert.deepEqual([over.severity, over.code.line], ["warning", 2]);
+  assert.match(over.message, /up to 90° from vertical, 20 mm up/);
+  const legend = data(await tool("view", { issues: true })).legend;
+  assert.deepEqual([legend.issues.on, legend.issues.shown >= 2], ["model", true]);
+  // A finer printer setting passes what the default flags; a re-render makes the old report stale.
+  data(await tool("render", { source: "cube([0.6, 20, 10]);\n" }));
+  assert.match(data(await tool("view", { issues: true })).legend.issues, /changed since the last check_print/);
+  assert.equal(data(await tool("check_print", {})).issues.some((i: { kind: string }) => i.kind === "thin-wall"), true);
+  assert.equal(data(await tool("check_print", { nozzle: 0.25 })).issues.some((i: { kind: string }) => i.kind === "thin-wall"), false);
+});
+
+test("check_parameters finds the values that break the print, a parameter that does nothing, and one it can't check", { skip, timeout: 240_000 }, async () => {
+  const { tool, data } = session();
+  data(await tool("render", { source: `width = 40; // [20:5:100]
+t = 3; // [0.1:0.1:6]
+lift = 0; // [0:1:5]
+unused = 3; // [1:1:9]
+free = 2;
+rounded = false;
+cube([width, 20, t]);
+translate([0, 0, t + lift]) cube([5, 20, 10]);
+if (rounded) translate([width, 10, 0]) cylinder(d = 20, h = t, $fn = 48);
+` }));
+  const before = data(await tool("status")).lastRender.triangles;
+  const r = data(await tool("check_parameters", { combinations: 0 }));
+  const verdict = (label: string) => r.results.find((x: { label: string }) => x.label === label)?.verdict;
+  assert.equal(verdict("width = 100"), "ok");
+  assert.equal(verdict("rounded = true"), "ok");
+  assert.equal(verdict("t = 0.1"), "breaks the print");
+  assert.equal(verdict("lift = 5"), "breaks the print");
+  assert.equal(verdict("unused = 9"), "no effect at the other values");
+  assert.match(r.results.find((x: { label: string }) => x.label === "lift = 5").print[0].message, /mid-air, 8 mm above the bed/);
+  assert.deepEqual(r.notChecked.map((n: { name: string }) => n.name), ["free"]);
+  assert.match(r.summary, /variants need a look: .*breaks the print.*no effect/);
+  // The last render is untouched.
+  assert.equal(data(await tool("status")).lastRender.triangles, before);
+});

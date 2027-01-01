@@ -40,12 +40,12 @@ Check each requirement against the geometry, not against the code, because a val
 - `inspect { point }` on a face tells you what it is ("hole Ø4.5 × 8, axis Z at (22, 15)"), `thickness` (the material behind it) and `across` (the gap in front of it, such as a slot's width or the clearance to the next wall). Measure a wall where nothing joins it, or the reading includes what is behind (a rib, a web). Take points from `bounds`, sections or `trace`.
 - `trace { line }` gives the bounds of what one line makes; `trace { point }` says which line made a surface.
 
-## 5. Check that it prints
+## 5. Check that it prints, at every size
 
-- A flat base on Z = 0: `section { axis: "z", at: 0.1 }` is the first layer.
-- Walls at least 1.2 mm (three lines of a 0.4 mm nozzle); check the thin spots with `inspect` thickness.
-- Overhangs steeper than 45° from vertical, and horizontal holes wider than about 8 mm, need support or a chamfer or teardrop. Look for them in the `front` and `right` views.
-- Nothing floating: every part in the picture touches the rest.
+- Model it in the orientation it prints, standing on Z = 0: that is the orientation the checks judge.
+- `check_print` checks the part as it stands: a closed mesh, fits the printer, nothing starting in mid-air, enough contact with the bed, overhangs past 45° from vertical, walls under two extrusion lines and skins under two layers. Each problem comes with where it is and the code that made it, and `view { issues: true }` shows them. Fix the errors. Fix or explain the warnings: a 45° chamfer under an overhang, a teardrop or flat-topped horizontal hole, another orientation. Give it the person's printer (`build_volume`, `nozzle`, `layer_height`) when you know it.
+- `check_parameters` renders the design across its customizer parameters and says which values break it, and which parameters do nothing. A range is a promise to whoever uses the customizer: fix the geometry or narrow the range. Remove or wire up a parameter with no effect, unless it only matters together with another. Give a range to each number it couldn't check.
+- Walls of at least 1.2 mm are stronger than the 0.8 mm minimum the check allows; holes and pins that must fit need the clearances from step 1.
 - Fasteners can be reached: `inspect` on the face a screw head sits on; `across: null` means nothing is in front of it, so a screwdriver has a straight path.
 
 ## 6. Hand over

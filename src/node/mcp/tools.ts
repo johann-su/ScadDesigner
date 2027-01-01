@@ -24,6 +24,7 @@ Tools:
 - trace: what a line of code makes, or which line made the surface at a point.
 - open_target: the mesh to recreate or measure. place: "bed" stands it on Z=0 centred on X/Y, usually the frame to model in.
 - compare: how far the model is from the target, both ways: statistics, the worst parts by line, hotspots of missing or excess material with the code nearest each, and the volume difference.
+- check_print: will it print as it stands (closed, fits the printer, nothing floating, enough on the bed, overhangs, thin walls), each problem with where it is and the code that made it. check_parameters: render across the customizer parameters (ends of ranges, options, switches, mixes) and say which values break it or do nothing.
 - note: close a note as done, or ask a question pinned at a point, without editing files yourself.
 - Code: read_file (with line numbers, a page at a time), outline (includes, parameters, modules, functions and what each file makes), search and find_symbol (a definition and its uses) read the project; edit_file (exact replacements of text you have read, all or none) and write_file (whole files) change it, each followed by OpenSCAD's quick check with the lines of any errors. The project is the .scad file rendered last and its folder, or the code passed as source. With file tools of your own you can edit the files directly instead.
 - params, export_model, close_target (forget a target from an earlier task), status.
@@ -245,6 +246,7 @@ export function createTools(engine: Engine, ws = new Workspace(engine), skills: 
         focus: { type: "object", description: "{min:[x,y,z], max:[x,y,z]}, {center:[x,y,z], radius} or {note: n}." },
         highlight_lines: { type: "array", items: { type: "integer" } },
         notes: { description: "true: every open note and question; or a list of note numbers to show only those (done ones too, in grey). Each is pinned and what it is on is lit in its colour (a face tinted, an edge drawn as a line)." },
+        issues: { type: "boolean", description: "Tint where the last check_print found problems: red errors, orange warnings, yellow minor ones." },
         width: { type: "integer" },
         height: { type: "integer" },
       }),
@@ -270,6 +272,7 @@ export function createTools(engine: Engine, ws = new Workspace(engine), skills: 
             focus: args.focus as never,
             highlight,
             notes: optNotes(args.notes),
+            issues: args.issues === true,
             width: optNumber(args, "width"),
             height: optNumber(args, "height"),
           });
@@ -367,6 +370,51 @@ export function createTools(engine: Engine, ws = new Workspace(engine), skills: 
           else result.written = session.shown(edit.file);
           ws.applyNoteEdit(edit);
           return [json(result)];
+        }),
+    },
+    {
+      name: "check_print",
+      title: "Will it print",
+      description:
+        'Check whether the model (or the target, on: "target") prints as it stands, on its lowest point: a mesh that isn\'t closed, a part bigger than the build volume, pieces starting in mid-air, too little contact with the bed, overhangs past max_overhang degrees from vertical (a 45° chamfer prints; flat ceilings up to 10 mm are bridges), walls under two extrusion lines (min_wall) and skins under two layers. Each error and warning comes with where it is (at, min, max) and the code that made it; minor ones (small overhangs such as the top of a small horizontal hole, bridges, cavities) are grouped. Settings default to a 0.4 mm nozzle, 0.2 mm layers and a 220 × 220 × 250 mm printer. view { issues: true } shows where they are.',
+      inputSchema: obj({
+        on: { type: "string", enum: ["model", "target"] },
+        build_volume: vec3("The printer's build volume, mm."),
+        nozzle: { type: "number", description: "Nozzle diameter, mm (default 0.4)." },
+        layer_height: { type: "number", description: "Layer height, mm (default 0.2)." },
+        max_overhang: { type: "number", description: "Steepest overhang printed without support, degrees from vertical (default 45)." },
+        min_wall: { type: "number", description: "Thinnest wall to allow, mm (default two lines: 2 × nozzle)." },
+      }),
+      annotations: { readOnlyHint: true },
+      run: (args) =>
+        guard(() => {
+          const nozzle = optNumber(args, "nozzle");
+          const settings = {
+            ...(optVec3(args, "build_volume") ? { buildVolume: optVec3(args, "build_volume")! } : {}),
+            ...(nozzle !== undefined ? { nozzle, minWall: 2 * nozzle } : {}),
+            ...(optNumber(args, "layer_height") !== undefined ? { layerHeight: optNumber(args, "layer_height")! } : {}),
+            ...(optNumber(args, "max_overhang") !== undefined ? { maxOverhangDeg: optNumber(args, "max_overhang")! } : {}),
+            ...(optNumber(args, "min_wall") !== undefined ? { minWall: optNumber(args, "min_wall")! } : {}),
+          };
+          return [json(ws.checkPrint({ on: optEnum(args, "on", ["model", "target"]), settings }))];
+        }),
+    },
+    {
+      name: "check_parameters",
+      title: "Does it stay good across its parameters",
+      description:
+        "Render the project across its customizer parameters and say which values break it: each number with a range at its minimum and maximum, each option of a dropdown, each switch flipped, all ranged numbers at their minimum and at their maximum, and a few random mixes. A variant fails (OpenSCAD errors, nothing rendered), breaks the print (new errors from the print check: a floating piece, a wall too thin to print, too big), gets print or OpenSCAD warnings, or has no effect with the other parameters at their values (one that changes nothing, or only matters together with another). Numbers without a range can't be checked and are listed. parameters limits it to some; max_renders caps the variants (default 30). Each variant is a full render: a slow model takes a while. The last render is left as it is.",
+      inputSchema: obj({
+        parameters: { type: "array", items: { type: "string" }, description: "Only these parameters (default all)." },
+        combinations: { type: "integer", description: "Random mixes of all parameters (default 3)." },
+        max_renders: { type: "integer", description: "Most variants to render (default 30)." },
+      }),
+      annotations: { readOnlyHint: true },
+      run: (args) =>
+        guard(async () => {
+          if (args.parameters !== undefined && !(Array.isArray(args.parameters) && args.parameters.every((p) => typeof p === "string"))) throw new ToolError("parameters must be a list of parameter names");
+          const project = await session.current();
+          return [json(await ws.checkParameters(project, { only: args.parameters as string[] | undefined, combinations: optNumber(args, "combinations"), max: optNumber(args, "max_renders") }))];
         }),
     },
     {

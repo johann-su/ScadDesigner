@@ -15,12 +15,14 @@ import { growFace, meshAdjacency, type MeshAdjacency } from "@/core/analysis/fea
 import { meshTopology, nearestEdge, type MeshTopology } from "@/core/analysis/topology";
 import { describeAt, notePins, placeNote, type NoteModel, type PlaceContext, type PlacedNote } from "@/core/analysis/place-notes";
 import { wallAt } from "@/core/analysis/measure";
+import { checkPrintability, type PrintIssue, type PrintSettings } from "@/core/analysis/printability";
+import { parameterVariants } from "./param-check";
 import { collectNotes, type Note, type NoteElement, type NoteProblem } from "@/core/scad/notes";
 import { closeNote, insertNoteAbove, insertTargetNote, nextNoteId } from "@/core/scad/note-edit";
 
 export type { PlacedNote } from "@/core/analysis/place-notes";
 import { encodePng } from "@/core/raster/png";
-import { renderProject, type ParamValue, type Project, type RenderOutput } from "@/engine/pipeline";
+import { customizerParams, renderProject, type ParamValue, type Project, type RenderOutput } from "@/engine/pipeline";
 import type { SourceTag } from "@/core/scad/instrument";
 import type { Engine } from "@/engine/types";
 
@@ -89,6 +91,8 @@ export class Workspace {
   private placed: PlacedNote[] = [];
   /** Every note of the last render, done ones included, placed on it: what view can show on request. */
   private placedAll: PlacedNote[] = [];
+  /** The last printability check, for view to show where its problems are. */
+  private lastPrint: { on: "model" | "target"; mesh: Mesh; issues: PrintIssue[] } | null = null;
   /** The sources the notes were read from and the notes themselves, for note edits. */
   private noteSource: { project: Project; output: RenderOutput; list: Note[]; edited?: boolean } | null = null;
   private seenNotes = new Set<string>();
@@ -289,13 +293,16 @@ export class Workspace {
     highlight?: number[];
     /** Notes to show, pinned and with what each is on lit up in its colour: true for every open note and question, or the numbers of the ones to show (done ones too, in grey). Focusing a note shows it alone unless notes says otherwise. */
     notes?: boolean | number[];
+    /** Tint where the last printability check found problems: red for errors, orange for warnings, yellow for minor ones. */
+    issues?: boolean;
   }): { image: ToolImage; legend: unknown } {
     const layers: Layer[] = [];
     const legend: Record<string, unknown> = {};
     const shown = this.shownNotes(opts.notes, opts.focus);
     const lit = this.litNotes(shown);
-    // With notes shown the model is grey unless asked otherwise, so their colours stand out from the per-line ones.
-    const modelMode = opts.model ?? (this.model ? (shown.length ? "plain" : "source") : "hidden");
+    if (opts.issues) legend.issues = this.litIssues(lit);
+    // With notes or problems shown the model is grey unless asked otherwise, so their colours stand out from the per-line ones.
+    const modelMode = opts.model ?? (this.model ? (shown.length || opts.issues ? "plain" : "source") : "hidden");
     const targetMode = opts.target ?? (this.target ? (this.model ? "ghost" : "solid") : "hidden");
     const range = this.tolerance * 5;
     const fitList: Bounds[] = [];
@@ -544,6 +551,112 @@ export class Workspace {
     return out;
   }
 
+  /** The last printability check's problems as tints on the mesh it checked (notes drawn over them keep their colour). */
+  private litIssues(lit: { model: Uint8Array | null; target: Uint8Array | null; colors: RGB[] }): unknown {
+    const last = this.lastPrint;
+    if (!last) throw new WorkspaceError("Run check_print first: issues shows where its problems are.");
+    const current = last.on === "model" ? this.model?.output.mesh : this.target?.mesh;
+    if (current !== last.mesh) return `The ${last.on} changed since the last check_print: run it again to see its problems.`;
+    const palette: Record<PrintIssue["severity"], RGB> = { error: [0.85, 0.12, 0.12], warning: [0.96, 0.52, 0.08], info: [0.95, 0.82, 0.18] };
+    const index: Partial<Record<PrintIssue["severity"], number>> = {};
+    const mask = last.on === "model" ? (lit.model ??= new Uint8Array(last.mesh.indices.length / 3)) : (lit.target ??= new Uint8Array(last.mesh.indices.length / 3));
+    const notes = lit.colors.length;
+    // Minor ones first, so a worse one over the same triangles wins; a note's tint stays.
+    for (const issue of [...last.issues].reverse()) {
+      if (!issue.tris) continue;
+      const n = (index[issue.severity] ??= (lit.colors.push(palette[issue.severity]), lit.colors.length));
+      for (const f of issue.tris) if (!mask[f] || mask[f] > notes) mask[f] = n;
+    }
+    return { on: last.on, red: "errors", orange: "warnings", yellow: "minor (info)", shown: last.issues.filter((i) => i.tris).length };
+  }
+
+  /** Whether the model (or the target) prints as it stands: see printability.ts. Errors and warnings come in full with where they are and, on the model, the code that made them; minor ones are grouped. */
+  checkPrint(opts: { on?: "model" | "target"; settings?: Partial<PrintSettings> } = {}) {
+    const on = opts.on ?? (this.model?.output.mesh ? "model" : "target");
+    const geom = on === "target" ? this.requireTarget() : this.requireModel();
+    const mesh = on === "target" ? this.target!.mesh : this.model!.output.mesh!;
+    const report = checkPrintability(mesh, { settings: opts.settings, adjacency: (geom.adjacency ??= meshAdjacency(mesh)), query: (geom.query ??= new SurfaceQuery(mesh)) });
+    this.lastPrint = { on, mesh, issues: report.issues };
+    const tags = on === "model" ? this.model!.output.triTags : null;
+    const codeOf = (tris?: number[]) => {
+      if (!tags || !tris?.length) return {};
+      const count = new Map<number, number>();
+      for (const f of tris) if (tags[f]) count.set(tags[f], (count.get(tags[f]) ?? 0) + 1);
+      const top = [...count.entries()].sort((a, b) => b[1] - a[1])[0];
+      return top ? { code: this.siteRef(top[0]) } : {};
+    };
+    const serious = report.issues.filter((i) => i.severity !== "info").map(({ tris, ...rest }) => ({ ...rest, ...codeOf(tris) }));
+    const minor = new Map<string, { kind: string; count: number; example: string; at: Vec3[] }>();
+    for (const i of report.issues.filter((x) => x.severity === "info")) {
+      const g = minor.get(i.kind) ?? { kind: i.kind, count: 0, example: i.message, at: [] };
+      g.count++;
+      if (i.at && g.at.length < 3) g.at.push(i.at);
+      minor.set(i.kind, g);
+    }
+    return {
+      ok: report.ok,
+      on,
+      verdict: report.ok ? (serious.length ? `prints, with ${serious.length} warning${serious.length === 1 ? "" : "s"}` : "prints as it stands") : `won't print as it stands: ${serious.filter((i) => i.severity === "error").length} error${serious.filter((i) => i.severity === "error").length === 1 ? "" : "s"}`,
+      settings: report.settings,
+      size: report.size,
+      contactArea: report.contactArea,
+      pieces: report.pieces,
+      issues: serious,
+      ...(minor.size ? { minor: [...minor.values()] } : {}),
+      next: "view { issues: true } tints where they are; focus on an issue's min/max to look closer.",
+    };
+  }
+
+  /** Render the design across its customizer parameters (each at the ends of its range, each option, each switch flipped, all at min, all at max, a few mixes) and say which values break it: OpenSCAD errors, nothing rendered, a mesh that isn't closed, new print problems, new warnings, or no effect at all. The last render is left as it is. */
+  async checkParameters(project: Project, opts: { only?: string[]; combinations?: number; max?: number; settings?: Partial<PrintSettings>; signal?: AbortSignal } = {}) {
+    const started = performance.now();
+    const params = await customizerParams(this.engine, project, opts.signal);
+    if (params.length === 0) throw new WorkspaceError("The file has no customizer parameters: variables at the top, before the first module or geometry, with a range comment like width = 40; // [10:5:100].");
+    const unknown = (opts.only ?? []).filter((n) => !params.some((p) => p.name === n));
+    if (unknown.length) throw new WorkspaceError(`No parameter ${unknown.join(", ")}. Parameters: ${params.map((p) => p.name).join(", ")}.`);
+    const { variants, notChecked } = parameterVariants(params, { only: opts.only, combinations: opts.combinations, max: opts.max ?? 30 });
+    const run = async (set: Record<string, ParamValue>) => {
+      const out = await renderProject(this.engine, project, { parameters: set, trace: false, signal: opts.signal });
+      const errors = out.diagnostics.filter((d) => d.severity === "error").map((d) => `${d.line ? `line ${d.line}: ` : ""}${d.message}`);
+      const warnings = out.diagnostics.filter((d) => d.severity === "warning").map((d) => `${d.line ? `line ${d.line}: ` : ""}${d.message}`);
+      if (!out.ok || !out.mesh || out.mesh.indices.length === 0) return { rendered: false as const, errors: errors.length ? errors : ["nothing was rendered"], warnings };
+      const print = checkPrintability(out.mesh, { settings: opts.settings, samples: 1500 });
+      return { rendered: true as const, errors, warnings, size: print.size, volume: openEdgeCount(out.mesh) === 0 ? round(volume(out.mesh), 1) : null, triangles: out.mesh.indices.length / 3, print };
+    };
+    const base = await run({});
+    if (!base.rendered) throw new WorkspaceError(`The design doesn't render with its own values: ${base.errors.join("; ")}`);
+    const baseKinds = new Set(base.print.issues.filter((i) => i.severity !== "info").map((i) => `${i.severity} ${i.kind}`));
+    const results = [];
+    for (const v of variants) {
+      const r = await run(v.set);
+      if (!r.rendered) {
+        results.push({ label: v.label, verdict: "fails", errors: r.errors.slice(0, 3) });
+        continue;
+      }
+      const fresh = r.print.issues.filter((i) => i.severity !== "info" && !baseKinds.has(`${i.severity} ${i.kind}`));
+      const newWarnings = r.warnings.filter((w) => !base.warnings.includes(w));
+      const same = r.triangles === base.triangles && r.volume === base.volume && JSON.stringify(r.size) === JSON.stringify(base.size);
+      const verdict = r.errors.length ? "fails" : fresh.some((i) => i.severity === "error") ? "breaks the print" : fresh.length ? "print warnings" : newWarnings.length ? "OpenSCAD warnings" : same && Object.keys(v.set).length === 1 ? "no effect at the other values" : "ok";
+      results.push({
+        label: v.label,
+        verdict,
+        size: r.size,
+        ...(r.errors.length ? { errors: r.errors.slice(0, 3) } : {}),
+        ...(fresh.length ? { print: dedupe(fresh).slice(0, 3).map((i) => ({ severity: i.severity, kind: i.kind, message: i.message, ...(i.min ? { min: i.min, max: i.max } : {}) })) } : {}),
+        ...(newWarnings.length ? { warnings: newWarnings.slice(0, 3) } : {}),
+      });
+    }
+    const bad = results.filter((r) => r.verdict !== "ok");
+    return {
+      summary: bad.length ? `${bad.length} of ${results.length} variants need a look: ${[...new Set(bad.map((r) => r.verdict))].join(", ")}.` : `All ${results.length} variants render and print as well as the file's own values.`,
+      baseline: { size: base.size, volume: base.volume, print: base.print.ok ? (baseKinds.size ? `prints, with ${[...baseKinds].join(", ")}` : "prints") : `won't print: ${[...baseKinds].join(", ")}` },
+      renders: results.length + 1,
+      seconds: round((performance.now() - started) / 1000, 1),
+      results: results.map((r) => (r.verdict === "ok" && "size" in r ? { label: r.label, verdict: r.verdict, size: r.size } : r)),
+      ...(notChecked.length ? { notChecked } : {}),
+    };
+  }
+
   /** A change to the notes in the code, as the new text of the file it is in — nothing is written here. done closes an open note or question, adding what was done; ask puts a new question (with the next free number) above the code that made the surface at a point, or at the top of the main file for one on the target. */
   noteEdit(opts: { action: "done"; id: number; text: string } | { action: "ask"; text: string; at: Vec3; on?: "model" | "target"; element?: NoteElement }): { file: string; before: string; after: string; id: number; comment: string } {
     const src = this.noteSource;
@@ -664,6 +777,17 @@ function clampInt(v: number, lo: number, hi: number): number {
 }
 
 const DONE_GREY: RGB = [0.62, 0.64, 0.68];
+
+/** The first of each repeated message (the same problem at four corners), with how many there are. */
+function dedupe(issues: PrintIssue[]): PrintIssue[] {
+  const seen = new Map<string, { issue: PrintIssue; n: number }>();
+  for (const i of issues) {
+    const e = seen.get(i.message);
+    if (e) e.n++;
+    else seen.set(i.message, { issue: i, n: 1 });
+  }
+  return [...seen.values()].map(({ issue, n }) => (n > 1 ? { ...issue, message: `${issue.message} (${n} like it)` } : issue));
+}
 
 function colorOfNote(n: PlacedNote): RGB {
   return n.kind === "done" ? DONE_GREY : noteColor(n.id);

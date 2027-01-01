@@ -97,6 +97,8 @@ It renders with the native OpenSCAD on the machine (`OPENSCAD_BIN`, or `openscad
 | `trace` | What a line of code makes, or which line made the surface at a point. |
 | `note` | Close a note as done (saying what was done) or ask a question pinned at a point, in the file or in code passed as source, for clients that can't edit files. |
 | `read_file`, `edit_file`, `write_file` | The project's code for clients without file tools of their own: read with line numbers a page at a time (very long lines clipped), changed by exact replacement of text that was read (all edits or none) or written whole, each change followed by OpenSCAD's quick check (a parse-only run, about 0.05 s) with the lines of any errors. |
+| `check_print` | Whether the model (or a mesh) prints as it stands: closed, fits the printer, nothing starting in mid-air, contact with the bed, overhangs past 45° (flat ceilings up to 10 mm are bridges), walls under two lines and skins under two layers. Each problem comes with where it is and the code that made it; `view { issues: true }` tints them. |
+| `check_parameters` | The design rendered across its customizer parameters (each range at its ends, each option, each switch, all at min and max, a few mixes), saying which values fail, break the print or change nothing, and which numbers have no range to check. |
 | `search`, `outline`, `find_symbol` | Lines by text or pattern; the includes, parameters, modules, functions and geometry of each file; where a module, function or variable is defined and used. |
 | `guide` | The workflows below, for the model to read before a task. |
 | `params`, `export_model`, `close_target`, `status` | Customizer parameters, STL export, forgetting the target, workspace state. |
