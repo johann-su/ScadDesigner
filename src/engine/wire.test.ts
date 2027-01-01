@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { jobFromWire, jobToWire, resultFromWire, resultToWire, validateJob } from "@/engine/wire";
-import { customizerParams, librariesUsed, renderProject } from "@/engine/pipeline";
+import { checkProject, customizerParams, librariesUsed, renderProject } from "@/engine/pipeline";
 import type { Engine, EngineJob } from "@/engine/types";
 
 /** An engine that records the jobs it is given and renders nothing. */
@@ -15,7 +15,8 @@ test("every job the pipeline builds passes the render service's argument check",
   const project = { files: { "main.scad": "include <BOSL2/std.scad>\ninclude <parts/lib.scad>\ncuboid(3);", "parts/lib.scad": "module x() cube(1);" }, main: "main.scad", assets: { "scan.stl": new Uint8Array(84) } };
   await renderProject(engine, project, { parameters: { width: 3, label: "a b", on: true } });
   await customizerParams(engine, project);
-  assert.equal(engine.jobs.length, 2);
+  await checkProject(engine, project);
+  assert.equal(engine.jobs.length, 3);
   for (const job of engine.jobs) assert.doesNotThrow(() => validateJob(job));
   assert.deepEqual(engine.jobs[0].libraries, ["BOSL2"]);
 });

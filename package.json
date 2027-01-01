@@ -16,7 +16,8 @@
     "test": "node --import tsx --test \"src/**/*.test.ts\"",
     "fetch:openscad": "node scripts/fetch-openscad.mjs",
     "render-server": "tsx src/node/render-server.ts",
-    "mcp": "tsx src/node/mcp/main.ts"
+    "mcp": "tsx src/node/mcp/main.ts",
+    "check:slicer": "tsx scripts/check-against-slicer.mts"
   },
   "dependencies": {
     "@codemirror/commands": "^6.11.1",

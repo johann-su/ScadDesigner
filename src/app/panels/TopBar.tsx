@@ -1,6 +1,7 @@
 import { useApp, type EngineKind } from "../store";
 import { canLinkFiles, openScad, openTargetFile, renderNow, saveScad, setEngine, unlink } from "../actions";
 import { CatalogControls } from "./CatalogControls";
+import { AgentControl } from "./AgentControl";
 
 export function TopBar() {
   const main = useApp((s) => s.main);
@@ -58,6 +59,7 @@ export function TopBar() {
       </div>
 
       <CatalogControls />
+      <AgentControl />
 
       <div className="render-controls">
         <label className="engine-select">

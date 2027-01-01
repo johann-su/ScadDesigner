@@ -76,3 +76,25 @@ test("callAt returns the innermost statement under the cursor", () => {
   assert.equal(callAt(p, src.indexOf("translate([10"))?.name, "translate");
   assert.equal(callAt(p, src.indexOf("width = 40")), null);
 });
+
+test("variables are recorded with where they are assigned, and modules and functions with their parameter lists", () => {
+  const src = `w = 40;
+function f(a, b = 2) = a + b;
+module m(x, y = [1, 2]) {
+  inner = x * 2;
+  translate([0, 0, 0]) { local = 1; cube(local); }
+}
+m(w);
+`;
+  const p = parseScad(src);
+  assert.deepEqual(p.assignments.map((a) => [a.name, a.line, a.module, a.inCall, src.slice(a.valueStart, a.end).trim()]), [
+    ["w", 1, null, false, "40;"],
+    ["inner", 4, "m", false, "x * 2;"],
+    ["local", 5, "m", true, "1;"],
+  ]);
+  assert.equal(src.slice(p.modules[0].paramsStart, p.modules[0].paramsEnd), "(x, y = [1, 2])");
+  assert.equal(src.slice(p.functions[0].paramsStart, p.functions[0].paramsEnd), "(a, b = 2)");
+  assert.equal(src.slice(p.functions[0].nameStart, p.functions[0].paramsStart), "f");
+  // The calls are found as before.
+  assert.deepEqual(p.calls.map((c) => c.name), ["translate", "cube", "m"]);
+});

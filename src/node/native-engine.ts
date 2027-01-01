@@ -1,10 +1,11 @@
-// The native OpenSCAD command line as an engine: each run in a fresh temporary directory, with a hard timeout (OpenSCAD will recurse or $fn-explode forever if asked to) and kill on abort. Used by the render server, the MCP tools and the integration tests.
+// The native OpenSCAD command line as an engine: each run in a fresh temporary directory, with a hard timeout (OpenSCAD will recurse or $fn-explode forever if asked to) and kill on abort, and the bundled libraries a job uses (BOSL2) first on OPENSCADPATH. Used by the render server, the MCP tools and the integration tests.
 
 import { spawn, execFile } from "node:child_process";
 import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, normalize } from "node:path";
 import type { Engine, EngineInfo, EngineJob, EngineResult } from "@/engine/types";
+import { bundledLibraries, libraryPaths, LIBRARY_ZIPS } from "./libraries";
 
 export interface NativeEngineOptions {
   /** The openscad binary (default: $OPENSCAD_BIN or "openscad" on the PATH). */
@@ -12,6 +13,8 @@ export interface NativeEngineOptions {
   timeoutMs?: number;
   /** Extra library directories, prepended to OPENSCADPATH. */
   libraryPaths?: string[];
+  /** Folder of bundled library zips to unpack for the libraries a job uses (default public/libraries; null for none): the same BOSL2 the browser mounts, ahead of whatever the machine has. */
+  bundled?: string | null;
 }
 
 export class NativeEngine implements Engine {
@@ -19,11 +22,13 @@ export class NativeEngine implements Engine {
   private readonly binary: string;
   private readonly timeoutMs: number;
   private readonly libraryPaths: string[];
+  private readonly bundled: string | null;
 
   constructor(opts: NativeEngineOptions = {}) {
     this.binary = opts.binary ?? process.env.OPENSCAD_BIN ?? "openscad";
     this.timeoutMs = opts.timeoutMs ?? Number(process.env.RENDER_TIMEOUT_MS ?? 120_000);
     this.libraryPaths = opts.libraryPaths ?? [];
+    this.bundled = opts.bundled === undefined ? LIBRARY_ZIPS : opts.bundled;
   }
 
   async info(): Promise<EngineInfo> {
@@ -33,7 +38,8 @@ export class NativeEngine implements Engine {
         resolve(`${stdout}${stderr}`.trim().replace(/^OpenSCAD version\s*/i, ""));
       });
     });
-    return { name: this.name, ...(version ? { version } : {}) };
+    const libraries = this.bundled ? bundledLibraries(this.bundled).map((l) => (l.tag ? `${l.name} ${l.tag}` : l.name)) : [];
+    return { name: this.name, ...(version ? { version } : {}), libraries };
   }
 
   async available(): Promise<boolean> {
@@ -50,7 +56,8 @@ export class NativeEngine implements Engine {
         await writeFile(target, content);
       }
       const env = { ...process.env };
-      const libs = [...this.libraryPaths, ...(env.OPENSCADPATH ? [env.OPENSCADPATH] : [])];
+      const bundled = this.bundled && job.libraries?.length ? await libraryPaths(job.libraries, this.bundled) : [];
+      const libs = [...bundled, ...this.libraryPaths, ...(env.OPENSCADPATH ? [env.OPENSCADPATH] : [])];
       if (libs.length > 0) env.OPENSCADPATH = libs.join(process.platform === "win32" ? ";" : ":");
 
       const { code, log } = await new Promise<{ code: number; log: string }>((resolve) => {

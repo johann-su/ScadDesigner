@@ -23,6 +23,8 @@ Drop a mesh (STL, 3MF, OBJ) on the view, or press **Try an example** under Targe
 
 Switch in the top bar. A static build (`npm run build`) has only the WebAssembly engine, unless `VITE_RENDER_URL` points it at a render service (`npm run render-server`, loopback only).
 
+Both engines use the same pinned BOSL2 (fetched and checksum-verified by `npm run fetch:openscad`): the browser mounts the zip, the native engine unpacks it once and puts it first on `OPENSCADPATH`, ahead of any BOSL2 installed on the machine, so both give the same numbers. An `include` or `use` OpenSCAD can't find is reported as an error: OpenSCAD itself only warns and renders without it.
+
 Tracing needs OpenSCAD's **Manifold** backend (the default in 2025+ builds): it is what keeps per-triangle colours through booleans.
 
 ## Using it
@@ -75,26 +77,60 @@ While a catalog is connected, **Save** in the file controls still writes to your
 
 ## Agents
 
-### MCP (headless)
+### MCP: an agent working in ScadDesigner
+
+An agent in an app on your computer connects through ScadDesigner's MCP server, which that app starts and which runs on your computer too. Add it to the app, with the address you open ScadDesigner at when it isn't served from this computer:
 
 ```sh
-claude mcp add scad-designer -- npx tsx /path/to/ScadDesigner/src/node/mcp/main.ts   # Claude Code
-codex mcp add scad-designer -- npx tsx /path/to/ScadDesigner/src/node/mcp/main.ts    # Codex
+claude mcp add scad-designer -e SCAD_DESIGNER_ORIGINS=https://scad.example.com -- npx tsx /path/to/ScadDesigner/src/node/mcp/main.ts   # Claude Code
+codex mcp add scad-designer --env SCAD_DESIGNER_ORIGINS=https://scad.example.com -- npx tsx /path/to/ScadDesigner/src/node/mcp/main.ts   # Codex
 ```
 
-It renders with the native OpenSCAD on the machine (`OPENSCAD_BIN`, or `openscad` on the `PATH`). The agent edits `.scad` files with its own file tools and uses these:
+For Claude Desktop, add it under `mcpServers` in `claude_desktop_config.json`:
+
+```json
+{ "mcpServers": { "scad-designer": { "command": "npx", "args": ["tsx", "/path/to/ScadDesigner/src/node/mcp/main.ts"], "env": { "SCAD_DESIGNER_ORIGINS": "https://scad.example.com" } } } }
+```
+
+Any app that runs MCP servers on your computer works the same way (LM Studio, Cursor, …). Apps that reach MCP servers from the provider's cloud — claude.ai in the browser, ChatGPT's connectors — can't connect: nothing here is reachable from outside, and ScadDesigner itself stays a static site.
+
+- **With ScadDesigner open in a browser**, press **Connect agent** in the top bar, then **Connect**. The tab talks to the server directly at `127.0.0.1:7318` (`SCAD_DESIGNER_AGENT_PORT` changes it), wherever the app is served from, so nothing goes through the site. The agent's tools then run in that tab, on what you see: its renders show in your viewport, its edits land in your editor (and on disk for a linked file), and it sees the target you opened and the notes you pinned. The chip in the top bar shows what the agent is doing; the tab reconnects by itself, including after you fix the server's settings. The server lets in pages from this computer and from the addresses in `SCAD_DESIGNER_ORIGINS` only, and the panel shows the exact setting for the page you're on. Chrome may ask once whether the page may reach apps on this device; Safari may not allow it from an `https` page. Files the agent names by path (a mesh to open, an STL to export) are read and written by the server, only for the call that names them; `open_target` also takes a url.
+- **Without a tab**, the tools run headless, with the native OpenSCAD on the machine (`OPENSCAD_BIN`, or `openscad` on the `PATH`) and the bundled BOSL2 (run `npm run fetch:openscad` once; `status` lists it under the engine's libraries).
+
+`status` says which. The agent edits `.scad` files with its own file tools or with `read_file`/`edit_file`, and uses these:
 
 | Tool | What it does |
 |---|---|
 | `open_target` | Open the mesh to recreate, optionally scaled, rotated, moved or placed on the bed. |
 | `render` | Render a `.scad` file (and what it includes); returns diagnostics with lines, the surface each line made, and the notes in the code placed on the render. |
 | `compare` | Deviation both ways, volume missing/excess, the worst parts by line, hotspots with the nearest code. |
-| `view` | A picture: parts coloured by source line, deviation maps, the target as a ghost, numbered pins for notes; any view, zoomed to a region or a note. |
-| `section` | Outlines at a plane as circles, rectangles and polygons, a picture, and the target's outline as OpenSCAD. |
+| `view` | A picture: parts coloured by source line, deviation maps, the target as a ghost, numbered pins for notes; any view, zoomed to a region or a note; cut open at a plane, with the cut faces hatched per part and the outline at the cut drawn over them (`cut`). |
+| `section` | Outlines at a plane as circles, rectangles and polygons (simplified to a point budget, corners kept), a picture, and the target's outline as OpenSCAD. |
+| `inspect` | What is at a point of the model or the target: the face as a shape (plane, hole Ø…, boss Ø…) or the nearest edge or corner, the code that made it, the wall thickness behind it and the gap in front of it. |
 | `trace` | What a line of code makes, or which line made the surface at a point. |
-| `params`, `export_model`, `status` | Customizer parameters, STL export, workspace state. |
+| `note` | Close a note as done (saying what was done) or ask a question pinned at a point, in the file or in code passed as source, for clients that can't edit files. |
+| `read_file`, `edit_file`, `write_file` | The project's code for clients without file tools of their own: read with line numbers a page at a time (very long lines clipped), changed by exact replacement of text that was read (all edits or none) or written whole, each change followed by OpenSCAD's quick check (a parse-only run, about 0.05 s) with the lines of any errors. |
+| `clearance` | The room between parts: the separate pieces of a render (print-in-place), the model and the target (a part made to fit a given one), or an assembly's top-level statements, each rendered on its own so overlapping parts don't merge. Per pair: the smallest gap, the overlap (volume, depth, extent), spots tighter than the fit with their code, a verdict, and a cut view of each. |
+| `check_parameters` | The design rendered across its customizer parameters (each range at its ends, each option, each switch, all at min and max, a few mixes), saying which values fail, make the part come apart, leave the mesh open or change nothing, and which numbers have no range to check; `fdm: true` adds `check_print` on each. |
+| `check_print` | For a part printed with filament (FDM), the basic checks: it fits the printer, nothing starts in mid-air, no overhang past 60° from vertical (where OrcaSlicer adds support; short bridges and small holes pass), no wall under two lines or skin under a layer, and whether the mesh is closed. Each problem comes with where it is and the code that made it; `view { issues: true }` tints them. The thresholds are checked against OrcaSlicer (`npm run check:slicer`). |
+| `search`, `outline`, `find_symbol` | Lines by text or pattern; the includes, parameters, modules, functions and geometry of each file; where a module, function or variable is defined and used. |
+| `guide` | The workflows below, for the model to read before a task. |
+| `params`, `export_model`, `close_target`, `status` | Customizer parameters, STL export, forgetting the target, workspace state. |
 
-Open the same `.scad` in the browser with **Open…** and it follows the agent's edits live. A guide for the workflow is in [skills/recreate-mesh/SKILL.md](skills/recreate-mesh/SKILL.md).
+`render { source }` takes the code itself, so a client that can't write files (claude.ai, an app) can still do the whole loop, editing that code with `edit_file`. The project the code tools work on is the file rendered last and its folder: they don't read or write outside it, write only `.scad` files, and change a file only when the agent has read it and it hasn't changed since (the person may be editing it in the app). They work the way AI coding tools do (exact-text replacement rather than line numbers or diffs, a read before an edit, the changed lines shown back, a check after every change) and take their outline and symbols from the parser the source tags use, rather than an OpenSCAD language server. Open the same `.scad` in the browser with **Open…** and it follows the agent's edits live.
+
+### Workflows
+
+An LLM connected over MCP gets no skill files, so the server hands out its workflows itself: each one in [skills/](skills/) is an MCP prompt the person can pick in their client (with what to do as its argument), a topic of the `guide` tool the model reads when it needs it, and a line in the server instructions pointing to it.
+
+| Workflow | For |
+|---|---|
+| [design-part](skills/design-part/SKILL.md) | A new part from a description, or a design changed to new requirements, checked with sections and measurements. |
+| [recreate-mesh](skills/recreate-mesh/SKILL.md) | A mesh (STL, 3MF, OBJ) as parametric OpenSCAD, compared until it matches. |
+| [inspect-part](skills/inspect-part/SKILL.md) | Sizes, holes, walls and gaps of a part, and what changed between two meshes. |
+| [work-on-notes](skills/work-on-notes/SKILL.md) | The notes the person pinned: see each one, change the code, check it at the place, close it or ask. |
+
+`src/node/skills.test.ts` checks every tool call the workflows show against the tools' schemas, so a workflow can't teach a call that fails. Working on this repository in Claude Code, `.mcp.json` starts the server and `.claude/skills/` links the same workflows as skills.
 
 ### Notes in the code
 
@@ -111,8 +147,8 @@ translate([0, 0, 6]) cube([6, 20, 14]); // @note 2: round the top edge of this w
 
 - A note on its own line is about the statement right below it, children included; one at the end of a line is about the statement that starts on that line; one above a module definition is about everything the module makes. Anywhere else (above an assignment, before a closing brace) it is about no code and is found by its point.
 - The head before the colon is optional: the number on the pin, `on target` for a note on the target mesh instead of the model, `on edge` or `on corner` for one on an edge or a corner (`on target edge` for both), and `at [x, y, z]` (mm) for the spot it was pinned to, which for an edge or a corner says which one. A note can be at several places, `at [x, y, z] [x, y, z] corner [x, y, z]`, each of the head's kind unless it names its own; each place is found again by its own point, and its pin reads 3.1, 3.2… while the note is open. The point picks the copy when the code makes several (a module used twice traces both copies to the same lines) and tells when the code has moved away from it.
-- `render` returns each open note with the code it is about, its pin, the face under the pin read as a shape ("hole Ø8 × 6, axis Z at (30, 10)") — or the edge or corner with the faces that meet there and the code that made each — warnings, and which notes are new since the last render; `view { notes: true }` draws the pins and `focus: { note: 1 }` zooms to one.
-- The agent closes a note by rewriting it as `// @done 1: <what was asked> — <what it did>`. Where it is unsure of something that has a place, it asks there: `// @ask 3 at [3, 10, 20]: 6 or 6.35 thick? Assuming 6.`, and the answer goes below as `// @answer 3: 6.35`.
+- `render` returns each open note with the code it is about, its pin, the face under the pin read as a shape ("hole Ø8 × 6, axis Z at (30, 10)") — or the edge or corner with the faces that meet there and the code that made each — warnings, which notes are new since the last render, and the done ones. `view { notes: true }` pins every open note, `notes: [3, 5]` only those (a done one too, in grey), each with the face it is on tinted or its edge drawn in its colour as the app lights them; `focus: { note: 1 }` frames one and shows it alone.
+- The agent closes a note as `// @done 1: <what was asked> — <what it did>`, with the `note` tool or by editing the file. Where it is unsure of something that has a place, it asks there: `// @ask 3 at [3, 10, 20]: 6 or 6.35 thick? Assuming 6.`, and the answer goes below as `// @answer 3: 6.35`. A note the person dismisses in the app is deleted from the code.
 - Notes are as trustworthy as the file they are in: the agent is told to mention new ones and to work on them when you ask it to.
 
 In the browser, **Note** writes these comments for you from a click on the part (see *Using it*); with the file linked, the agent sees a new note as soon as it is pinned.

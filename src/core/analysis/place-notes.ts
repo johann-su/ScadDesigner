@@ -112,6 +112,13 @@ function placeAtSeveral(n: Note, ctx: PlaceContext): PlacedNote {
   return { ...header(n), ...(below ? { code: below } : {}), locations: n.locations.map((loc, i) => placeLocation(loc.element, loc.at, i + 1, n.onTarget, ctx)) };
 }
 
+/** What is at a point of the model or the target, read the way a note pinned there is: the face under it (or the nearest edge or corner), and the code that made it. The agent's inspect tool, so a place it measures and a note pinned on it are described alike. */
+export function describeAt(at: Vec3, element: Note["element"], onTarget: boolean, ctx: PlaceContext): Omit<PlacedLocation, "n"> {
+  const { n: _n, ...rest } = placeLocation(element, at, 1, onTarget, ctx);
+  void _n;
+  return rest;
+}
+
 function placeLocation(element: Note["element"], at: Vec3, index: number, onTarget: boolean, ctx: PlaceContext): PlacedLocation {
   const base: PlacedLocation = { n: index, ...(element !== "face" ? { element } : {}), at };
   const geom = onTarget ? ctx.target : ctx.model;

@@ -146,3 +146,22 @@ function flipped(m: Mesh): Mesh {
   for (let i = 0; i < indices.length; i += 3) [indices[i + 1], indices[i + 2]] = [indices[i + 2], indices[i + 1]];
   return { positions: m.positions, indices };
 }
+
+test("a loop simplified to a point budget keeps its corners and says how far it moved", async () => {
+  const { simplifyToCount } = await import("@/core/analysis/section");
+  // A 40 × 20 rectangle with its corners rounded (R3, 64 points a corner): 256 points.
+  const pts: [number, number][] = [];
+  const corners: [number, number, number][] = [[37, 17, 0], [3, 17, 90], [3, 3, 180], [37, 3, 270]];
+  for (const [cx, cy, a0] of corners) for (let i = 0; i < 64; i++) {
+    const a = ((a0 + (90 * i) / 63) * Math.PI) / 180;
+    pts.push([cx + 3 * Math.cos(a), cy + 3 * Math.sin(a)]);
+  }
+  const fit = simplifyToCount(pts, 40);
+  assert.ok(fit.points.length <= 40 && fit.points.length >= 8, `${fit.points.length} points`);
+  assert.ok(fit.epsilon > 0 && fit.epsilon < 0.1, `within ${fit.epsilon}`);
+  // The extent is kept: the outermost points of each side survive.
+  const xs = fit.points.map((p) => p[0]), ys = fit.points.map((p) => p[1]);
+  assert.ok(Math.abs(Math.min(...xs)) < 0.05 && Math.abs(Math.max(...xs) - 40) < 0.05 && Math.abs(Math.min(...ys)) < 0.05 && Math.abs(Math.max(...ys) - 20) < 0.05);
+  // A loop that fits is left alone.
+  assert.deepEqual(simplifyToCount(pts.slice(0, 10), 40), { points: pts.slice(0, 10), epsilon: 0 });
+});

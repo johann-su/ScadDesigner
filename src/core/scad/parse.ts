@@ -1,4 +1,4 @@
-// Statement-level parser for OpenSCAD. It finds what the rest of the app needs to tie geometry back to code — every module instantiation (a "call site") with its name, modifiers and source range, its lexical parent and children, the module definitions, and include/use directives — and skips expressions as balanced token runs instead of parsing them. Arguments, assignments and function bodies are never interpreted.
+// Statement-level parser for OpenSCAD. It finds what the rest of the app needs to tie geometry back to code — every module instantiation (a "call site") with its name, modifiers and source range, its lexical parent and children, the module and function definitions with their parameter lists, the variables assigned, and include/use directives — and skips expressions as balanced token runs instead of parsing them. Arguments, assignments and function bodies are never interpreted.
 //
 // It is error-tolerant: an unexpected token is recorded and the parser resynchronises at the next `;` or `}`, so a half-typed file still yields the call sites before and after the mistake. Callers that rewrite source (instrument.ts) must check `errors` and leave a file alone when it has any; OpenSCAD is the authority on whether code is valid.
 
@@ -36,6 +36,9 @@ export interface ModuleDef {
   nameStart: number;
   nameEnd: number;
   line: number;
+  /** Offsets of `(` and just past `)` of its parameter list. */
+  paramsStart: number;
+  paramsEnd: number;
   /** Calls at the top of the body (no parent call). */
   calls: CallSite[];
 }
@@ -59,11 +62,27 @@ export interface ParsedScad {
   /** Calls at file level, outside any module definition and any other call. */
   topCalls: CallSite[];
   modules: ModuleDef[];
-  functions: { name: string; start: number; end: number; line: number }[];
+  functions: { name: string; start: number; end: number; nameStart: number; line: number; paramsStart: number; paramsEnd: number }[];
+  /** `name = value;` statements, with the module whose body holds them (null at file level or in a call's children). */
+  assignments: Assignment[];
   includes: IncludeRef[];
   /** Every comment, in source order (the notes in the code are read from these). */
   comments: Comment[];
   errors: ParseError[];
+}
+
+export interface Assignment {
+  name: string;
+  start: number;
+  nameStart: number;
+  /** Just past the `;`. */
+  end: number;
+  /** Offset of the value, just past the `=`. */
+  valueStart: number;
+  line: number;
+  module: string | null;
+  /** Inside a call's children ({ x = 1; cube(x); }), not at the level of the file or a module body. */
+  inCall: boolean;
 }
 
 const MODIFIERS = new Set(["!", "#", "%", "*"]);
@@ -76,6 +95,7 @@ class Parser {
   readonly topCalls: CallSite[] = [];
   readonly modules: ModuleDef[] = [];
   readonly functions: ParsedScad["functions"] = [];
+  readonly assignments: Assignment[] = [];
   readonly includes: IncludeRef[] = [];
   readonly errors: ParseError[] = [];
   private readonly starts: number[];
@@ -217,7 +237,10 @@ class Parser {
       }
       if (this.is(after, "=")) {
         this.next();
-        return this.skipExpressionStatement();
+        const eq = this.next();
+        const end = this.skipExpressionStatement();
+        this.assignments.push({ name: t.value, start: t.start, nameStart: t.start, end, valueStart: eq.end, line: this.line(t.start), module: module?.name ?? null, inCall: parent !== null });
+        return end;
       }
     }
     // Instantiation (or if/else), possibly behind debug modifiers.
@@ -285,6 +308,8 @@ class Parser {
       nameStart: name.start,
       nameEnd: name.end,
       line: this.line(kw.start),
+      paramsStart: name.end,
+      paramsEnd: name.end,
       calls: [],
     };
     this.modules.push(def);
@@ -293,7 +318,8 @@ class Parser {
       this.recover();
       return this.peek().start;
     }
-    this.skipGroup();
+    def.paramsStart = this.peek().start;
+    def.paramsEnd = this.skipGroup();
     def.end = this.statement(null, def);
     return def.end;
   }
@@ -301,8 +327,11 @@ class Parser {
   private functionDef(): number {
     const kw = this.next();
     const name = this.next();
+    const paramsStart = this.peek().start;
+    let paramsEnd = name.end;
+    if (this.is(this.peek(), "(")) paramsEnd = this.skipGroup();
     const end = this.skipExpressionStatement();
-    this.functions.push({ name: name.value, start: kw.start, end, line: this.line(kw.start) });
+    this.functions.push({ name: name.value, start: kw.start, end, nameStart: name.start, line: this.line(kw.start), paramsStart: paramsEnd > name.end ? paramsStart : name.end, paramsEnd });
     return end;
   }
 }
@@ -317,6 +346,7 @@ export function parseScad(src: string): ParsedScad {
     topCalls: parser.topCalls,
     modules: parser.modules,
     functions: parser.functions,
+    assignments: parser.assignments,
     includes: parser.includes,
     comments,
     errors: [...lexErrors.map((e) => ({ ...e, line: lineAt(starts, e.start) })), ...parser.errors],

@@ -193,6 +193,15 @@ export function fitCircle(points: Vec2[]): { cx: number; cy: number; r: number; 
   return { cx, cy, r, residual };
 }
 
+/** A closed loop with at most `max` points: simplified with a tolerance that starts at `epsilon` and grows until it fits. `epsilon` in the result is the tolerance used (every dropped point lies within it of the outline), 0 when the loop already fitted. Corners survive, unlike taking every n-th point. */
+export function simplifyToCount(points: Vec2[], max: number, epsilon = 0.005): { points: Vec2[]; epsilon: number } {
+  if (points.length <= max) return { points, epsilon: 0 };
+  for (let eps = epsilon; ; eps *= 1.5) {
+    const out = simplifyClosed(points, eps);
+    if (out.length <= Math.max(max, 4) || eps > 1e6) return { points: out, epsilon: eps };
+  }
+}
+
 /** Ramer–Douglas–Peucker on a closed loop. */
 export function simplifyClosed(points: Vec2[], epsilon: number): Vec2[] {
   if (points.length <= 4) return points;
