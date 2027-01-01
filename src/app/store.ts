@@ -8,6 +8,9 @@ import type { VolumeDifference } from "@/core/analysis/volume";
 import type { DeviationField } from "@/core/analysis/field";
 import type { Section } from "@/core/analysis/section";
 import type { CatalogSession } from "@/core/catalog/client";
+import type { Note, NoteProblem } from "@/core/scad/notes";
+import type { PlacedNote } from "@/core/analysis/place-notes";
+import type { SnapData } from "./analysis.worker";
 
 export type EngineKind = "wasm" | "native";
 export type ModelMode = "source" | "plain" | "deviation";
@@ -42,6 +45,43 @@ export interface CatalogState {
   savedAt: number | null;
   /** The save dialog (title, and which kind of save) is open. */
   dialog: boolean;
+}
+
+/** The notes in the code (// @note …), as the last render placed them. */
+export interface NotesState {
+  /** Read from the rendered sources, in source order. */
+  list: Note[];
+  /** Where each one stands on the render, in the same order. */
+  placed: PlacedNote[];
+  problems: NoteProblem[];
+  renderSeq: number;
+  /** The number the next new note gets (for the colour note mode shows before the click). */
+  nextId: number;
+}
+
+/** One place of a note being written: where the click landed, what it is on, and the code that made it. */
+export interface DraftLocation {
+  /** A face, or the edge or corner the click snapped to. */
+  element: "face" | "edge" | "corner";
+  point: [number, number, number];
+  tri: number;
+  /** Source tag of the model face clicked (for an edge or corner: of its smallest face). */
+  tag: number | null;
+  /** The face, once the worker has read it ("hole Ø6.5 × 12, axis Z at (10, 15)"), or the edge or corner. */
+  surface: string | null;
+  /** For an edge or a corner: the faces that meet there. */
+  faces?: string[];
+  /** The code that made it (on the model), or the code nearest it (on the target). */
+  code: { file: string; line: number; call: string } | null;
+}
+
+/** A note being written, until it is pinned or dropped: on the model or the target, at one place or several (Shift-click adds). */
+export interface NoteDraft {
+  on: "model" | "target";
+  locations: DraftLocation[];
+  text: string;
+  /** The number it will get when pinned, for its colour meanwhile. */
+  id: number;
 }
 
 export interface State {
@@ -91,6 +131,17 @@ export interface State {
   sectionResult: { target: Section | null; model: Section | null } | null;
 
   catalog: CatalogState | null;
+
+  notes: NotesState | null;
+  /** The next click on the part starts a note. */
+  noteMode: boolean;
+  draft: NoteDraft | null;
+  /** The note whose card is open, by the number on its pin. */
+  openNote: number | null;
+  /** Why the last change to the notes did not go through. */
+  notesMessage: string | null;
+  /** The edges and corners note mode snaps to, for the current render and target. */
+  snap: { model: SnapData | null; target: SnapData | null } | null;
 }
 
 const STORAGE_KEY = "scad-designer:project";
@@ -154,6 +205,12 @@ export const useApp = create<State>(() => ({
   section: null,
   sectionResult: null,
   catalog: null,
+  notes: null,
+  noteMode: false,
+  draft: null,
+  openNote: null,
+  notesMessage: null,
+  snap: null,
 }));
 
 // Keep the work across reloads (per browser; a convenience, not storage).

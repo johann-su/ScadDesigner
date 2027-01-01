@@ -2,6 +2,7 @@
 
 import { bounds as meshBounds, triangleNormals, type Bounds } from "@/core/mesh/mesh";
 import type { RGB } from "@/core/colormap";
+import { CREASE_DEG } from "@/core/analysis/feature";
 
 export type Vec3 = [number, number, number];
 export type ViewName = "iso" | "top" | "bottom" | "front" | "back" | "left" | "right";
@@ -31,6 +32,15 @@ export interface RenderSpec {
   background?: RGB;
   /** Share of the image left empty around the framed region (default 0.06). */
   margin?: number;
+  /** Numbered pins on the surface (notes); one behind the part is drawn faded. */
+  pins?: Pin[];
+}
+
+export interface Pin {
+  at: Vec3;
+  /** Digits; other characters are left out. */
+  label: string;
+  color: RGB;
 }
 
 export interface Image {
@@ -185,6 +195,8 @@ export function renderLayers(layers: Layer[], spec: RenderSpec): Image {
     for (let k = 0; k < 3; k++) color[3 * p + k] = color[3 * p + k] * (1 - a) + ghostColor[4 * p + k] * a;
   }
 
+  if (spec.pins?.length) drawPins(spec.pins, toScreen, depth, color, W, H, depthSpan * 0.01);
+
   // Downsample.
   const out = new Uint8ClampedArray(spec.width * spec.height * 4);
   for (let y = 0; y < spec.height; y++) {
@@ -210,7 +222,7 @@ function depthRange(depth: Float32Array): number {
   return hi > lo ? hi - lo : 1;
 }
 
-/** Creases sharper than ~35° and open edges, depth-tested against the opaque surfaces. */
+/** Creases sharper than CREASE_DEG (where faces meet, as notes read them) and open edges, depth-tested against the opaque surfaces. */
 function drawEdges(layer: Layer, toScreen: (x: number, y: number, z: number) => Vec3, depth: Float32Array, color: Float32Array, W: number, H: number, bias: number, ink: RGB, alpha: number): void {
   const pos = layer.edgeSource?.positions ?? layer.positions;
   const idx = layer.edgeSource?.indices ?? layer.indices;
@@ -226,7 +238,7 @@ function drawEdges(layer: Layer, toScreen: (x: number, y: number, z: number) => 
       else faces.set(key, [f]);
     }
   }
-  const cosLimit = Math.cos((35 * Math.PI) / 180);
+  const cosLimit = Math.cos((CREASE_DEG * Math.PI) / 180);
   for (const [key, list] of faces) {
     let feature = list.length !== 2;
     if (!feature) {
@@ -251,6 +263,69 @@ function drawEdges(layer: Layer, toScreen: (x: number, y: number, z: number) => 
         if (z < depth[p] - bias) continue;
         for (let k = 0; k < 3; k++) color[3 * p + k] = color[3 * p + k] * (1 - alpha) + ink[k] * alpha;
       }
+    }
+  }
+}
+
+// 5×7 digits for pin labels.
+const DIGITS = [
+  "01110100011001110101110011000101110", "00100011000010000100001000010001110", "01110100010000100010001000100011111", "11111000100010000010000011000101110", "00010001100101010010111110001000010",
+  "11111100001111000001000011000101110", "00110010001000011110100011000101110", "11111000010001000100010000100001000", "01110100011000101110100011000101110", "01110100011000101111000010001001100",
+];
+
+/** Pins drawn over the finished picture, in supersampled pixels: a dot on the spot, a leader and a numbered disc beside it. A spot hidden behind a surface is drawn at half strength. */
+function drawPins(pins: Pin[], toScreen: (x: number, y: number, z: number) => Vec3, depth: Float32Array, color: Float32Array, W: number, H: number, bias: number): void {
+  const px = SS;
+  const ink: RGB = [0.11, 0.13, 0.16];
+  const white: RGB = [1, 1, 1];
+  const blend = (x: number, y: number, c: RGB, a: number) => {
+    if (x < 0 || y < 0 || x >= W || y >= H) return;
+    const p = 3 * (y * W + x);
+    for (let k = 0; k < 3; k++) color[p + k] = color[p + k] * (1 - a) + c[k] * a;
+  };
+  const disc = (cx: number, cy: number, r: number, c: RGB, a: number) => {
+    for (let y = Math.floor(cy - r); y <= Math.ceil(cy + r); y++) for (let x = Math.floor(cx - r); x <= Math.ceil(cx + r); x++) {
+      if ((x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2 <= r * r) blend(x, y, c, a);
+    }
+  };
+  for (const pin of pins) {
+    const [sx, sy, sz] = toScreen(...pin.at);
+    const ix = Math.floor(sx), iy = Math.floor(sy);
+    // Hidden only when every pixel around the spot has a surface clearly in front of it: the spot sits on an edge as often as not, with the face beside it nearer.
+    let around = Infinity;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const x = ix + dx * px, y = iy + dy * px;
+      around = Math.min(around, x >= 0 && y >= 0 && x < W && y < H ? depth[y * W + x] : -Infinity);
+    }
+    const hidden = sz < around - bias;
+    const a = hidden ? 0.45 : 1;
+    const digits = [...pin.label].filter((ch) => ch >= "0" && ch <= "9");
+    const scale = 2 * px;
+    const textW = digits.length * 5 * scale + Math.max(0, digits.length - 1) * scale;
+    // Room round the digits inside the white rim: white digits touching it would merge into it.
+    const r = Math.max(11 * px, textW / 2 + 5 * px);
+    // Up and to the right of the spot, or mirrored where that leaves the picture.
+    const off = 16 * px;
+    const bx = sx + off + r < W ? sx + off : sx - off;
+    const by = sy - off - r > 0 ? sy - off : sy + off;
+    const steps = Math.ceil(Math.hypot(bx - sx, by - sy));
+    for (let i = 0; i <= steps; i++) disc(sx + ((bx - sx) * i) / steps, sy + ((by - sy) * i) / steps, 0.8 * px, ink, 0.8 * a);
+    disc(sx, sy, 3.5 * px, ink, a);
+    disc(sx, sy, 2.5 * px, pin.color, a);
+    disc(bx, by, r + 1 * px, ink, 0.8 * a);
+    disc(bx, by, r, white, a);
+    disc(bx, by, r - 1.5 * px, pin.color, a);
+    const lum = 0.3 * pin.color[0] + 0.59 * pin.color[1] + 0.11 * pin.color[2];
+    const text = lum > 0.55 ? ink : white;
+    let x0 = Math.round(bx - textW / 2);
+    const y0 = Math.round(by - 3.5 * scale);
+    for (const ch of digits) {
+      const bits = DIGITS[ch.charCodeAt(0) - 48];
+      for (let row = 0; row < 7; row++) for (let col = 0; col < 5; col++) {
+        if (bits[row * 5 + col] !== "1") continue;
+        for (let y = 0; y < scale; y++) for (let x = 0; x < scale; x++) blend(x0 + col * scale + x, y0 + row * scale + y, text, a);
+      }
+      x0 += 6 * scale;
     }
   }
 }

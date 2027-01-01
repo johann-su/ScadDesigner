@@ -27,6 +27,21 @@ export function rgbHex([r, g, b]: RGB): string {
   return `#${h(r)}${h(g)}${h(b)}`;
 }
 
+/** One colour per note, by its number, the same at every place it is pinned: the Okabe–Ito palette (without its black), whose colours stay apart for colour-blind eyes, in an order that puts contrasting colours on neighbouring numbers. Shared by the viewport and the headless pictures, so the person and the agent see a note in the same colour. */
+export const NOTE_PALETTE: RGB[] = ["#e69f00", "#0072b2", "#009e73", "#d55e00", "#cc79a7", "#56b4e9", "#f0e442"].map(
+  (h) => [parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16) / 255, parseInt(h.slice(5, 7), 16) / 255] as RGB,
+);
+
+export function noteColor(id: number): RGB {
+  const n = NOTE_PALETTE.length;
+  return NOTE_PALETTE[(((Math.round(id) - 1) % n) + n) % n];
+}
+
+/** Dark or white, whichever reads on the colour (the headless pins choose the same way). */
+export function inkOn([r, g, b]: RGB): RGB {
+  return 0.3 * r + 0.59 * g + 0.11 * b > 0.55 ? [0.11, 0.13, 0.16] : [1, 1, 1];
+}
+
 export const MODEL_COLOR: RGB = [0.78, 0.79, 0.82];
 export const TARGET_COLOR: RGB = [0.95, 0.55, 0.22];
 

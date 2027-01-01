@@ -2,7 +2,7 @@
 //
 // It is error-tolerant: an unexpected token is recorded and the parser resynchronises at the next `;` or `}`, so a half-typed file still yields the call sites before and after the mistake. Callers that rewrite source (instrument.ts) must check `errors` and leave a file alone when it has any; OpenSCAD is the authority on whether code is valid.
 
-import { lex, lineAt, lineStarts, type Token } from "./lexer";
+import { lex, lineAt, lineStarts, type Comment, type Token } from "./lexer";
 
 export interface CallSite {
   /** Index in the file's `calls`, in source order. */
@@ -61,6 +61,8 @@ export interface ParsedScad {
   modules: ModuleDef[];
   functions: { name: string; start: number; end: number; line: number }[];
   includes: IncludeRef[];
+  /** Every comment, in source order (the notes in the code are read from these). */
+  comments: Comment[];
   errors: ParseError[];
 }
 
@@ -306,7 +308,7 @@ class Parser {
 }
 
 export function parseScad(src: string): ParsedScad {
-  const { tokens, errors: lexErrors } = lex(src);
+  const { tokens, errors: lexErrors, comments } = lex(src);
   const parser = new Parser(src, tokens);
   parser.parseFile();
   const starts = lineStarts(src);
@@ -316,6 +318,7 @@ export function parseScad(src: string): ParsedScad {
     modules: parser.modules,
     functions: parser.functions,
     includes: parser.includes,
+    comments,
     errors: [...lexErrors.map((e) => ({ ...e, line: lineAt(starts, e.start) })), ...parser.errors],
   };
 }

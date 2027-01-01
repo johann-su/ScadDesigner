@@ -35,6 +35,7 @@ Tracing needs OpenSCAD's **Manifold** backend (the default in 2025+ builds): it 
 - **Map** — colour the target (or the model) by deviation: green within tolerance, yellow→red where the model is too small, cyan→blue where it is too big. Hover for the value.
 - **Section** — cut target and model at a plane, read the outline and hole sizes (circles and rectangles are recognised), and **Copy as OpenSCAD** to paste the outline into `linear_extrude()`.
 - **Parameters** — the customizer parameters of your file, as OpenSCAD itself reads them.
+- **Notes** — press **Note** (or N) and click the part where something should change: the note is written into the code as a comment above the line that made that face (`// @note 3 at [x, y, z]: counterbore this`), so you or an agent can act on it, and a numbered pin shows where it is. What a click would pin to is lit up as you move — the face under the pointer, or, near an edge or a corner, the edge (drawn thick) or the corner (a dot) it snaps to, with the readout saying what it is ("round edge Ø6, axis Z at (10, 10), z = 5 · line 14 / 9"); once clicked it stays lit in the note's colour, as do the places of a note whose card is open — and the note is then on that edge or corner, written next to the code of the smaller face beside it, usually the feature (the hole rather than the plate). Alt-click pins a note on the target instead (it goes at the top of the file). Shift-click adds more places to the note being written (four edges, every hole) — or, with a note's card open, to that note — and they are written as one comment: above the line that makes them all when one does, else above the first place's code. The card stays open while you drag to turn the view (hold Shift and it lets clicks through to what is under it), and closes only with Enter (Shift+Enter is a new line) or its buttons. Each note has its own colour (from a palette that stays apart for colour-blind eyes), the same on all its places and in the agent's pictures; a question an agent pinned shows a "?" until you answer it in its card, and a done note turns grey; the Notes list marks them done, deletes them and clears the done ones. An edit is refused when the code changed since the last render, so it never lands on the wrong line.
 - **Open…** keeps the file linked where the browser allows it (Chrome, Edge): **Save** writes back, and edits made on disk — by you in another editor or by an agent — load and render here automatically.
 
 ## Deploying
@@ -86,14 +87,35 @@ It renders with the native OpenSCAD on the machine (`OPENSCAD_BIN`, or `openscad
 | Tool | What it does |
 |---|---|
 | `open_target` | Open the mesh to recreate, optionally scaled, rotated, moved or placed on the bed. |
-| `render` | Render a `.scad` file (and what it includes); returns diagnostics with lines and the surface each line made. |
+| `render` | Render a `.scad` file (and what it includes); returns diagnostics with lines, the surface each line made, and the notes in the code placed on the render. |
 | `compare` | Deviation both ways, volume missing/excess, the worst parts by line, hotspots with the nearest code. |
-| `view` | A picture: parts coloured by source line, deviation maps, the target as a ghost; any view, zoomed to a region. |
+| `view` | A picture: parts coloured by source line, deviation maps, the target as a ghost, numbered pins for notes; any view, zoomed to a region or a note. |
 | `section` | Outlines at a plane as circles, rectangles and polygons, a picture, and the target's outline as OpenSCAD. |
 | `trace` | What a line of code makes, or which line made the surface at a point. |
 | `params`, `export_model`, `status` | Customizer parameters, STL export, workspace state. |
 
 Open the same `.scad` in the browser with **Open…** and it follows the agent's edits live. A guide for the workflow is in [skills/recreate-mesh/SKILL.md](skills/recreate-mesh/SKILL.md).
+
+### Notes in the code
+
+To ask for a change at a place on the part, write a note as a comment next to the code that makes it. The agent reads it with its file tools, and `render` places it on the geometry:
+
+```scad
+difference() {
+  cube([40, 20, 6]);
+  // @note 1 at [34, 10, 3]: make this a counterbore for M4
+  translate([30, 10, -1]) cylinder(d = 8, h = 8, $fn = 64);
+}
+translate([0, 0, 6]) cube([6, 20, 14]); // @note 2: round the top edge of this wall
+```
+
+- A note on its own line is about the statement right below it, children included; one at the end of a line is about the statement that starts on that line; one above a module definition is about everything the module makes. Anywhere else (above an assignment, before a closing brace) it is about no code and is found by its point.
+- The head before the colon is optional: the number on the pin, `on target` for a note on the target mesh instead of the model, `on edge` or `on corner` for one on an edge or a corner (`on target edge` for both), and `at [x, y, z]` (mm) for the spot it was pinned to, which for an edge or a corner says which one. A note can be at several places, `at [x, y, z] [x, y, z] corner [x, y, z]`, each of the head's kind unless it names its own; each place is found again by its own point, and its pin reads 3.1, 3.2… while the note is open. The point picks the copy when the code makes several (a module used twice traces both copies to the same lines) and tells when the code has moved away from it.
+- `render` returns each open note with the code it is about, its pin, the face under the pin read as a shape ("hole Ø8 × 6, axis Z at (30, 10)") — or the edge or corner with the faces that meet there and the code that made each — warnings, and which notes are new since the last render; `view { notes: true }` draws the pins and `focus: { note: 1 }` zooms to one.
+- The agent closes a note by rewriting it as `// @done 1: <what was asked> — <what it did>`. Where it is unsure of something that has a place, it asks there: `// @ask 3 at [3, 10, 20]: 6 or 6.35 thick? Assuming 6.`, and the answer goes below as `// @answer 3: 6.35`.
+- Notes are as trustworthy as the file they are in: the agent is told to mention new ones and to work on them when you ask it to.
+
+In the browser, **Note** writes these comments for you from a click on the part (see *Using it*); with the file linked, the agent sees a new note as soon as it is pinned.
 
 ### In the browser
 
@@ -110,7 +132,16 @@ Before rendering, the sources are rewritten so every call that makes geometry is
 - Your own `color()` calls are ignored in the traced render (an outer colour would override the ids).
 - A file that does not parse renders untraced; OpenSCAD's error is shown as usual.
 
-Not there yet: `text()` in the WebAssembly engine (no fonts are mounted), multi-file projects in the browser (the MCP tools read includes from disk), a live agent ↔ tab bridge beyond the linked file and `window.scadDesigner`.
+Not there yet: `text()` in the WebAssembly engine (no fonts are mounted), multi-file projects in the browser (the MCP tools read includes from disk), edges on scans and on parts rounded all over (no crease to find them by), a live agent ↔ tab bridge beyond the linked file and `window.scadDesigner`.
+
+## How an edge is found
+
+OpenSCAD has no edges or vertices of its own: it writes triangles, whose edges include every diagonal of a flat face and every seam of a faceted cylinder. So they are recovered from the render (`src/core/analysis/topology.ts`): a face is a region the triangles form up to a crease sharper than 35°, an edge is where two faces meet, and a corner is where three or more do — a hole's rim is one round edge, a box has twelve straight ones. What this means in practice:
+
+- A cylinder with 11 or more sides is round (one face, round rims); with 10 or fewer its sides are faces and the lines between them edges. OpenSCAD gives a small circle without `$fn` about 10 sides, so set `$fn` on holes you want to read as holes.
+- An edge that is rounded off has no crease: the round is a face ("rounded edge R2 over 90°"), and a part rounded all over (a `minkowski()` with a sphere) is one face with no edges.
+- A scan has no clean edges, only noise: snapping is off there and notes go on faces. It is told from a render or CAD export by its triangles: a tessellation has exactly coplanar neighbours on every flat face and flat strip, noise leaves practically none. So a filleted or lofted part still snaps.
+- While placing a note, a face under the pointer is tinted, an edge is a line in a dark casing, a corner a dot, and the readout names which ("Face · line 44", "Edge round edge Ø6").
 
 ## Development
 

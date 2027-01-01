@@ -19,6 +19,8 @@
   --excess-soft: #59c7db;
   --error: #b42b20;
   --warning: #8c6200;
+  --note-pin: #eba712;
+  --note-pin-ink: #241a02;
   --grid-major: #a3acb6;
   --grid-minor: #ccd3da;
 
@@ -54,6 +56,7 @@
     --target: #f09a52;
     --error: #ff8a7d;
     --warning: #f1c55c;
+    --note-pin: #f2b531;
     --grid-major: #4a535d;
     --grid-minor: #2c333a;
 
@@ -90,7 +93,8 @@ body {
 
 button,
 input,
-select {
+select,
+textarea {
   font: inherit;
   color: inherit;
 }
@@ -1024,4 +1028,390 @@ kbd {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+/* ---------- Notes ---------- */
+
+.viewport-canvas canvas.is-noting {
+  cursor: cell;
+}
+
+.chip.note-chip.is-on {
+  background: var(--note-pin);
+  border-color: var(--note-pin);
+  color: var(--note-pin-ink);
+  font-weight: 600;
+}
+
+.chip:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.note-hint {
+  position: absolute;
+  top: 52px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--sheet-raised);
+  border: 1px solid var(--note-pin);
+  border-radius: var(--radius-control);
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--ink);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.note-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+/* A pin: a dot on the surface, a leader, and the numbered disc up and to the right. The element sits on the spot itself; only the disc takes clicks. */
+.note-pin {
+  --pin: var(--note-pin);
+  --pin-ink: var(--note-pin-ink);
+  position: absolute;
+  width: 0;
+  height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  pointer-events: none;
+}
+
+.note-pin::before {
+  content: "";
+  position: absolute;
+  left: -4px;
+  top: -4px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--pin);
+  box-shadow: 0 0 0 1.5px var(--ink);
+}
+
+.note-pin::after {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: -1px;
+  width: 16px;
+  height: 1.5px;
+  background: var(--ink);
+  transform: rotate(-45deg);
+  transform-origin: 0 50%;
+}
+
+.note-pin-badge {
+  position: absolute;
+  left: 11px;
+  top: -33px;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 5px;
+  display: grid;
+  place-items: center;
+  border-radius: 11px;
+  background: var(--pin);
+  color: var(--pin-ink);
+  border: 2px solid var(--sheet-raised);
+  box-shadow: 0 0 0 1px var(--ink), 0 2px 6px color-mix(in srgb, var(--ink) 25%, transparent);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.note-pin.is-done {
+  --pin: var(--pencil);
+  --pin-ink: var(--sheet-raised);
+}
+
+.note-pin.is-hidden {
+  opacity: 0.45;
+}
+
+.note-pin.is-open .note-pin-badge,
+.note-pin.is-draft .note-pin-badge {
+  transform: scale(1.15);
+  box-shadow: 0 0 0 2px var(--ink), 0 2px 8px color-mix(in srgb, var(--ink) 30%, transparent);
+}
+
+.note-pin.is-draft .note-pin-badge {
+  pointer-events: none;
+}
+
+.note-card {
+  position: absolute;
+  width: 292px;
+  display: grid;
+  gap: 7px;
+  background: var(--sheet-raised);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius-panel);
+  padding: 10px 11px;
+  font-size: 13px;
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--ink) 18%, transparent);
+  pointer-events: auto;
+}
+
+.note-layer.is-see-through .note-card {
+  opacity: 0.3;
+  pointer-events: none;
+}
+
+.note-card textarea {
+  width: 100%;
+  resize: vertical;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius-control);
+  background: var(--sheet);
+  padding: 6px 8px;
+  line-height: 1.4;
+}
+
+.note-card textarea:focus {
+  outline: 2px solid var(--layout-blue);
+  outline-offset: -1px;
+}
+
+.note-card .note {
+  margin: 0;
+}
+
+.note-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.note-card-kind {
+  font-weight: 600;
+  flex: 1;
+}
+
+.note-card-close {
+  border: 0;
+  background: none;
+  font-size: 18px;
+  line-height: 1;
+  color: var(--pencil);
+  cursor: pointer;
+  padding: 0 2px;
+}
+
+.note-card-text {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.note-card-answer {
+  margin: 0;
+  color: var(--pencil);
+  white-space: pre-wrap;
+}
+
+.note-card-answer-box {
+  display: grid;
+  gap: 6px;
+  justify-items: end;
+}
+
+.note-card-on,
+.note-card-code {
+  font-size: 12px;
+  color: var(--pencil);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.note-card-code {
+  white-space: nowrap;
+}
+
+.note-card-code.is-link {
+  border: 0;
+  background: none;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: var(--rule-strong);
+  text-underline-offset: 2px;
+}
+
+.note-card-places {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+  max-height: 180px;
+  overflow: auto;
+}
+
+.note-card-place {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.note-card-place .note-badge {
+  margin-top: 1px;
+}
+
+.note-card-place-text {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+  color: var(--pencil);
+}
+
+.note-card-place-text .note-card-on {
+  font-size: 12px;
+}
+
+.note-card-place .icon-button {
+  width: 20px;
+  height: 20px;
+}
+
+.note-card-hint {
+  margin: 0;
+  font-size: 11px;
+  color: var(--pencil);
+}
+
+.note-card-faces {
+  margin: 2px 0 0;
+  padding-left: 16px;
+}
+
+.note-card-faces .muted {
+  margin: 0;
+}
+
+.note-card-label {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.note-card-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.note-badge {
+  flex: none;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 10px;
+  background: var(--pin, var(--note-pin));
+  color: var(--pin-ink, var(--note-pin-ink));
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.note-badge.is-done {
+  background: var(--rule-strong);
+  color: var(--ink);
+}
+
+.notes-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.notes-item {
+  display: flex;
+  align-items: flex-start;
+  border-radius: var(--radius-control);
+}
+
+.notes-item:hover,
+.notes-item.is-open {
+  background: var(--sheet-raised);
+}
+
+.notes-item.is-done .notes-text {
+  color: var(--pencil);
+  text-decoration: line-through;
+  text-decoration-color: var(--rule-strong);
+}
+
+.notes-row {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: 8px;
+  align-items: start;
+  border: 0;
+  background: none;
+  text-align: left;
+  padding: 5px 6px;
+  cursor: pointer;
+}
+
+.notes-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.notes-where {
+  grid-column: 2;
+  font-size: 12px;
+  color: var(--pencil);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.notes-where.is-warning {
+  color: var(--warning);
+}
+
+.notes-actions {
+  display: flex;
+  gap: 2px;
+  padding: 4px 4px 0 0;
+  opacity: 0;
+}
+
+.notes-item:hover .notes-actions,
+.notes-item.is-open .notes-actions,
+.notes-actions:focus-within {
+  opacity: 1;
+}
+
+.icon-button {
+  width: 24px;
+  height: 24px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: none;
+  color: var(--pencil);
+  cursor: pointer;
+  line-height: 1;
+}
+
+.icon-button:hover {
+  border-color: var(--rule-strong);
+  color: var(--ink);
 }

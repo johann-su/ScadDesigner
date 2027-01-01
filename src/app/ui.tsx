@@ -1,6 +1,7 @@
 // Small shared controls.
 
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
+import { inkOn, noteColor, rgbHex } from "@/core/colormap";
 
 export function Segmented<T extends string>({
   label,
@@ -51,4 +52,10 @@ export function Section({ title, aside, children }: { title: string; aside?: Rea
 
 export function mm(v: number, digits = 2): string {
   return `${v.toFixed(digits)} mm`;
+}
+
+/** A note's colour, for its pins and badges (a done note is grey instead, by its class). */
+export function noteStyle(id: number): CSSProperties {
+  const c = noteColor(id);
+  return { "--pin": rgbHex(c), "--pin-ink": rgbHex(inkOn(c)) } as CSSProperties;
 }

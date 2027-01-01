@@ -140,7 +140,8 @@ export function instrument(files: Record<string, string>): InstrumentResult {
   return { files: out, tags, parsed, skipped, callTags };
 }
 
-function oneLine(s: string): string {
+/** A call header on one line, cut at 120 characters: how tags and notes show code. */
+export function oneLine(s: string): string {
   const flat = s.replace(/\s+/g, " ").trim();
   return flat.length > 120 ? `${flat.slice(0, 117)}...` : flat;
 }

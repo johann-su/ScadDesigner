@@ -9,8 +9,14 @@ import { SurfaceQuery } from "@/core/analysis/surface";
 import { deviationField } from "@/core/analysis/field";
 import { axisPlane, frameFor, sectionMesh, type Section, type SectionFrame, type Vec3 } from "@/core/analysis/section";
 import { sectionToScad } from "@/core/analysis/section-scad";
-import { deviationColor, MODEL_COLOR, rgbHex, TARGET_COLOR, tagColor } from "@/core/colormap";
-import { plotLoops, renderLayers, unionBounds, type Layer, type ViewName } from "@/core/raster/raster";
+import { deviationColor, MODEL_COLOR, noteColor, rgbHex, TARGET_COLOR, tagColor } from "@/core/colormap";
+import { plotLoops, renderLayers, unionBounds, type Layer, type Pin, type ViewName } from "@/core/raster/raster";
+import type { MeshAdjacency } from "@/core/analysis/feature";
+import type { MeshTopology } from "@/core/analysis/topology";
+import { notePins, placeNote, type NoteModel, type PlacedNote } from "@/core/analysis/place-notes";
+import { collectNotes, type NoteProblem } from "@/core/scad/notes";
+
+export type { PlacedNote } from "@/core/analysis/place-notes";
 import { encodePng } from "@/core/raster/png";
 import { renderProject, type ParamValue, type Project, type RenderOutput } from "@/engine/pipeline";
 import type { SourceTag } from "@/core/scad/instrument";
@@ -37,13 +43,31 @@ interface TargetState {
   name: string;
   mesh: Mesh;
   query?: SurfaceQuery;
+  adjacency?: MeshAdjacency;
+  topology?: MeshTopology;
 }
 
 interface ModelState {
   project: Project;
   output: RenderOutput;
   query?: SurfaceQuery;
+  adjacency?: MeshAdjacency;
+  topology?: MeshTopology;
 }
+
+export interface NoteReport {
+  /** The person's notes still to do. */
+  open: PlacedNote[];
+  /** Questions (@ask) the person has answered. */
+  answered: PlacedNote[];
+  /** Questions still waiting for an answer, by number. */
+  waiting: number[];
+  done: number;
+  /** Open notes and answers not seen in an earlier render. */
+  new: number[];
+  problems: NoteProblem[];
+}
+
 
 const round = (v: number, digits = 3) => {
   const f = 10 ** digits;
@@ -55,6 +79,10 @@ export class Workspace {
   target: TargetState | null = null;
   model: ModelState | null = null;
   tolerance = 0.1;
+  /** The notes in the sources of the last render (failed renders included), placed on it. */
+  notes: NoteReport | null = null;
+  private placed: PlacedNote[] = [];
+  private seenNotes = new Set<string>();
 
   constructor(readonly engine: Engine) {}
 
@@ -90,7 +118,9 @@ export class Workspace {
   async render(project: Project, parameters?: Record<string, ParamValue>, signal?: AbortSignal) {
     const output = await renderProject(this.engine, project, { parameters, signal });
     if (output.ok) this.model = { project, output };
-    return this.renderSummary(output);
+    const notes = this.readNotes(project, output);
+    const summary = this.renderSummary(output);
+    return notes ? { ...summary, notes } : summary;
   }
 
   renderSummary(output: RenderOutput) {
@@ -137,6 +167,39 @@ export class Workspace {
     const site: SourceTag | undefined = output.tags[tag - 1];
     if (!site) return { tag, source: null as null | string };
     return { tag, file: site.file, line: site.line, ...(site.endLine !== site.line ? { endLine: site.endLine } : {}), call: site.snippet, ...(site.module ? { inModule: site.module } : {}) };
+  }
+
+  /** Read the notes in a render's sources and place them on it; null when there are none. */
+  private readNotes(project: Project, output: RenderOutput): NoteReport | null {
+    const { notes, problems } = collectNotes(project.files, output.trace?.result.parsed);
+    // The agent works on what is open; done notes are only counted.
+    const live = notes.filter((n) => n.kind !== "done");
+    const model = output.ok && output.mesh && this.model?.output === output ? this.model : null;
+    const geometry: NoteModel | null = model ? { mesh: output.mesh!, triTags: output.triTags!, sites: output.tags, query: model.query, adjacency: model.adjacency, topology: model.topology } : null;
+    const ctx = { model: geometry, target: this.target, noModel: "the render failed", traceNote: output.traceNote };
+    this.placed = live.map((n) => placeNote(n, n.owner && output.trace ? output.trace.tagsAt(n.file, n.owner.nameStart) : null, ctx));
+    // Keep what placing built for the next call.
+    if (model && geometry) {
+      model.query = geometry.query;
+      model.adjacency = geometry.adjacency;
+      model.topology = geometry.topology;
+    }
+    const report: NoteReport = {
+      open: this.placed.filter((n) => n.kind === "note"),
+      answered: this.placed.filter((n) => n.kind === "ask" && n.answer !== undefined),
+      waiting: this.placed.filter((n) => n.kind === "ask" && n.answer === undefined).map((n) => n.id),
+      done: notes.length - live.length,
+      new: [],
+      problems,
+    };
+    for (const n of [...report.open, ...report.answered]) {
+      // By the number written in the file: one given to an unnumbered note changes when other notes are added.
+      const key = `${n.kind}\u0000${n.file}\u0000${n.numbered === false ? "" : n.id}\u0000${n.text}\u0000${n.answer ?? ""}`;
+      if (!this.seenNotes.has(key)) report.new.push(n.id);
+      this.seenNotes.add(key);
+    }
+    this.notes = notes.length > 0 || problems.length > 0 ? report : null;
+    return this.notes;
   }
 
   compare(opts: { tolerance?: number; samples?: number; volume?: boolean } = {}) {
@@ -209,8 +272,10 @@ export class Workspace {
     target?: "ghost" | "solid" | "deviation" | "hidden";
     width?: number;
     height?: number;
-    focus?: { min: Vec3; max: Vec3 } | { center: Vec3; radius: number };
+    focus?: { min: Vec3; max: Vec3 } | { center: Vec3; radius: number } | { note: number };
     highlight?: number[];
+    /** Draw the pins of the open notes and questions. */
+    notes?: boolean;
   }): { image: ToolImage; legend: unknown } {
     const layers: Layer[] = [];
     const legend: Record<string, unknown> = {};
@@ -265,7 +330,38 @@ export class Workspace {
     }
     if (layers.length === 0) throw new WorkspaceError("Nothing to show: open a target or render a model first.");
     let fit = unionBounds(fitList);
-    const focus = opts.focus;
+    let focus = opts.focus;
+    if (focus && "note" in focus) {
+      const id = focus.note;
+      const note = this.placed.find((n) => n.id === id);
+      const pins = note ? notePins(note) : [];
+      if (!note || pins.length === 0) throw new WorkspaceError(note ? `Note ${id} has no pin to focus on${note.warning ? `: ${note.warning}` : "."}` : `There is no open note ${id}.`);
+      // The face under the pin and the pin, with some room round them; around the pin alone where there is no distinct face.
+      const face = note.surface && !(note.surface.kind === "freeform" && !note.surface.distinct) ? note.surface : null;
+      if (pins.length > 1) {
+        // Every place of the note, with some room round them.
+        const min = [0, 1, 2].map((d) => Math.min(...pins.map((p) => p.pin[d]))) as Vec3;
+        const max = [0, 1, 2].map((d) => Math.max(...pins.map((p) => p.pin[d]))) as Vec3;
+        const pad = Math.max(3, 0.15 * Math.hypot(...boundsSize({ min, max })));
+        focus = { min: min.map((v) => v - pad) as Vec3, max: max.map((v) => v + pad) as Vec3 };
+      } else if (face && note.pin) {
+        const min = face.min.map((v, i) => Math.min(v, note.pin![i])) as Vec3;
+        const max = face.max.map((v, i) => Math.max(v, note.pin![i])) as Vec3;
+        const pad = Math.max(1.5, 0.15 * Math.hypot(...boundsSize({ min, max })));
+        focus = { min: min.map((v) => v - pad) as Vec3, max: max.map((v) => v + pad) as Vec3 };
+      } else {
+        focus = { center: pins[0].pin, radius: Math.max(3, 0.08 * Math.hypot(...boundsSize(fit))) };
+      }
+    }
+    const pins: Pin[] = [];
+    if (opts.notes) {
+      // Each note in its own colour, the same at all its places.
+      for (const n of this.placed) for (const p of notePins(n)) pins.push({ at: p.pin, label: String(n.id), color: noteColor(n.id) });
+      legend.notes = this.placed.map((n) => {
+        const count = notePins(n).length;
+        return { id: n.id, pin: count ? rgbHex(noteColor(n.id)) : "not placed", ...(count > 1 ? { pins: count } : {}), kind: n.kind, text: n.text };
+      });
+    }
     if (focus && "center" in focus) {
       const [x, y, z] = focus.center;
       const r = focus.radius;
@@ -275,7 +371,7 @@ export class Workspace {
     }
     const width = clampInt(opts.width ?? 900, 64, 2000);
     const height = clampInt(opts.height ?? 700, 64, 2000);
-    const img = renderLayers(layers, { view: opts.view ?? "iso", width, height, fit });
+    const img = renderLayers(layers, { view: opts.view ?? "iso", width, height, fit, pins });
     return { image: { png: encodePng(img.width, img.height, img.rgba), width, height }, legend };
   }
 
