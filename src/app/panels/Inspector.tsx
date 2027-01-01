@@ -1,4 +1,4 @@
-// The right-hand column: the target, how close the model is, the parts of the model by source line, where it is off, and the customizer parameters.
+// The right-hand column: the target, how close the model is, the notes in the code, the parts of the model by source line, where it is off, and the customizer parameters.
 
 import { useMemo, useState } from "react";
 import { useApp } from "../store";
@@ -6,6 +6,7 @@ import {
   clearTarget, focusRegion, loadExampleTarget, openTargetFile, placeTargetAtOrigin, placeTargetOnBed, selectTags, setParam, setSection, setTolerance,
 } from "../actions";
 import { Section, Segmented } from "../ui";
+import { NotesSection } from "./NotesSection";
 import { bounds } from "@/core/mesh/mesh";
 import { sectionToScad } from "@/core/analysis/section-scad";
 import type { LoopShape } from "@/core/analysis/section";
@@ -18,6 +19,7 @@ export function Inspector() {
     <aside className="inspector" aria-label="Inspector">
       <TargetSection />
       <FitSection />
+      <NotesSection />
       <PartsSection />
       <HotspotsSection />
       <SectionSection />

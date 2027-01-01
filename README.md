@@ -35,6 +35,7 @@ Tracing needs OpenSCAD's **Manifold** backend (the default in 2025+ builds): it 
 - **Map** — colour the target (or the model) by deviation: green within tolerance, yellow→red where the model is too small, cyan→blue where it is too big. Hover for the value.
 - **Section** — cut target and model at a plane, read the outline and hole sizes (circles and rectangles are recognised), and **Copy as OpenSCAD** to paste the outline into `linear_extrude()`.
 - **Parameters** — the customizer parameters of your file, as OpenSCAD itself reads them.
+- **Notes** — press **Note** (or N) and click the part where something should change: the note is written into the code as a comment above the line that made that face (`// @note 3 at [x, y, z]: counterbore this`), so you or an agent can act on it, and a numbered pin shows where it is. Alt-click pins a note on the target instead (it goes at the top of the file). Pins are amber for notes, blue for questions an agent pinned (answer them in their card), grey once done; the Notes list marks them done, deletes them and clears the done ones. An edit is refused when the code changed since the last render, so it never lands on the wrong line.
 - **Open…** keeps the file linked where the browser allows it (Chrome, Edge): **Save** writes back, and edits made on disk — by you in another editor or by an agent — load and render here automatically.
 
 ## Deploying
@@ -114,7 +115,7 @@ translate([0, 0, 6]) cube([6, 20, 14]); // @note 2: round the top edge of this w
 - The agent closes a note by rewriting it as `// @done 1: <what was asked> — <what it did>`. Where it is unsure of something that has a place, it asks there: `// @ask 3 at [3, 10, 20]: 6 or 6.35 thick? Assuming 6.`, and the answer goes below as `// @answer 3: 6.35`.
 - Notes are as trustworthy as the file they are in: the agent is told to mention new ones and to work on them when you ask it to.
 
-The browser does not place or write notes yet: that is the next step, clicking a face to write a note above the code that made it.
+In the browser, **Note** writes these comments for you from a click on the part (see *Using it*); with the file linked, the agent sees a new note as soon as it is pinned.
 
 ### In the browser
 
@@ -131,7 +132,7 @@ Before rendering, the sources are rewritten so every call that makes geometry is
 - Your own `color()` calls are ignored in the traced render (an outer colour would override the ids).
 - A file that does not parse renders untraced; OpenSCAD's error is shown as usual.
 
-Not there yet: `text()` in the WebAssembly engine (no fonts are mounted), multi-file projects in the browser (the MCP tools read includes from disk), notes in the browser (the MCP tools read them), a live agent ↔ tab bridge beyond the linked file and `window.scadDesigner`.
+Not there yet: `text()` in the WebAssembly engine (no fonts are mounted), multi-file projects in the browser (the MCP tools read includes from disk), notes on edges and corners (a note is read as being on a face), a live agent ↔ tab bridge beyond the linked file and `window.scadDesigner`.
 
 ## Development
 

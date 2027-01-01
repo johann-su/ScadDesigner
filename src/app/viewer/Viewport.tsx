@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { SceneController, type HoverInfo } from "./scene";
+import { SceneController, type HoverInfo, type PinScreen } from "./scene";
 import { useApp, type ModelMode, type TargetMode, type ViewName } from "../store";
 import { dropFiles, selectTags, setModelMode, setTargetMode } from "../actions";
+import { cancelDraft, openNoteCard, setNoteMode, startDraft } from "../notes";
 import { Segmented } from "../ui";
+import { DRAFT_KEY, NoteOverlay, pinKey } from "./NoteOverlay";
 
 const MODEL_MODES: { value: ModelMode; label: string; title: string }[] = [
   { value: "source", label: "Parts", title: "Each piece of code in its own colour" },
@@ -28,7 +30,11 @@ export function Viewport() {
   const host = useRef<HTMLDivElement>(null);
   const scene = useRef<SceneController | null>(null);
   const [hover, setHover] = useState<HoverInfo | null>(null);
+  const [pins, setPins] = useState<PinScreen[]>([]);
   const [dragging, setDragging] = useState(false);
+  const noteMode = useApp((s) => s.noteMode);
+  // A note card open by the pointer: the hover readout would sit on top of it.
+  const noteCardOpen = useApp((s) => !!s.draft || (s.openNote !== null && !!s.notes?.placed.some((n) => n.id === s.openNote)));
   const modelMode = useApp((s) => s.modelMode);
   const targetMode = useApp((s) => s.targetMode);
   const hasTarget = useApp((s) => !!s.target);
@@ -43,6 +49,8 @@ export function Viewport() {
     const sc = new SceneController(host.current!, {
       onPick: (tag) => selectTags(tag ? [tag] : []),
       onHover: setHover,
+      onNotePick: (hit) => (hit ? void startDraft(hit) : cancelDraft()),
+      onPins: setPins,
     });
     scene.current = sc;
     const sync = (s: ReturnType<typeof useApp.getState>, prev?: ReturnType<typeof useApp.getState>) => {
@@ -54,6 +62,12 @@ export function Viewport() {
       if (s.focus && s.focus !== prev?.focus) sc.frameBox(s.focus.min, s.focus.max);
       if (s.view && s.view !== prev?.view) sc.setView(s.view.name);
       if (!prev || s.sectionResult !== prev.sectionResult) sc.setSection(s.sectionResult);
+      if (!prev || s.noteMode !== prev.noteMode) sc.setNoteMode(s.noteMode);
+      // The draft's text changes on every key; only where it stands matters here.
+      if (!prev || s.notes !== prev.notes || s.draft?.point !== prev.draft?.point) {
+        const list = (s.notes?.placed ?? []).flatMap((n) => (n.pin ? [{ key: pinKey(n), at: n.pin }] : []));
+        sc.setPins(s.draft ? [...list, { key: DRAFT_KEY, at: s.draft.point }] : list);
+      }
     };
     sync(useApp.getState());
     const unsub = useApp.subscribe((s, prev) => sync(s, prev));
@@ -61,6 +75,24 @@ export function Viewport() {
       unsub();
       sc.dispose();
     };
+  }, []);
+
+  // N toggles note mode, Escape backs out of it a step at a time — unless the keys are meant for a text field or the editor.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement | null)?.closest?.("input, textarea, select, [contenteditable='true']")) return;
+      const s = useApp.getState();
+      if (e.key === "n" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        setNoteMode(!s.noteMode);
+      } else if (e.key === "Escape") {
+        if (s.draft) cancelDraft();
+        else if (s.openNote !== null) openNoteCard(null);
+        else if (s.noteMode) setNoteMode(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, []);
 
   const site = hover?.tag && render?.tags[hover.tag - 1];
@@ -98,6 +130,15 @@ export function Viewport() {
           <button className="chip" onClick={() => scene.current?.frameAll()} title="Fit everything in view">
             Fit
           </button>
+          <button
+            className={`chip note-chip${noteMode ? " is-on" : ""}`}
+            aria-pressed={noteMode}
+            onClick={() => setNoteMode(!noteMode)}
+            disabled={!hasModel && !hasTarget}
+            title="Pin a note where something should change: it is written into the code, next to the line that made that face (N)"
+          >
+            Note
+          </button>
         </div>
         {(rendering || comparing) && <span className="busy">{rendering ? "Rendering…" : "Comparing…"}</span>}
       </div>
@@ -121,7 +162,15 @@ export function Viewport() {
         </div>
       )}
 
-      {hover && (site || hover.deviation !== undefined) && (
+      <NoteOverlay screens={pins} />
+
+      {noteMode && (
+        <div className="note-hint" role="status">
+          Click the part to pin a note · Alt-click pins it on the target · Esc to stop
+        </div>
+      )}
+
+      {hover && !noteCardOpen && (site || hover.deviation !== undefined) && (
         <div className="hover-card" style={{ left: hover.x + 14, top: hover.y + 14 }}>
           {site && (
             <div>

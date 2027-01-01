@@ -8,6 +8,8 @@ import type { VolumeDifference } from "@/core/analysis/volume";
 import type { DeviationField } from "@/core/analysis/field";
 import type { Section } from "@/core/analysis/section";
 import type { CatalogSession } from "@/core/catalog/client";
+import type { Note, NoteProblem } from "@/core/scad/notes";
+import type { PlacedNote } from "@/core/analysis/place-notes";
 
 export type EngineKind = "wasm" | "native";
 export type ModelMode = "source" | "plain" | "deviation";
@@ -42,6 +44,30 @@ export interface CatalogState {
   savedAt: number | null;
   /** The save dialog (title, and which kind of save) is open. */
   dialog: boolean;
+}
+
+/** The notes in the code (// @note …), as the last render placed them. */
+export interface NotesState {
+  /** Read from the rendered sources, in source order. */
+  list: Note[];
+  /** Where each one stands on the render, in the same order. */
+  placed: PlacedNote[];
+  problems: NoteProblem[];
+  renderSeq: number;
+}
+
+/** A note being written: where the click landed and what it is on, until it is pinned or dropped. */
+export interface NoteDraft {
+  on: "model" | "target";
+  point: [number, number, number];
+  tri: number;
+  /** Source tag of the model face clicked. */
+  tag: number | null;
+  /** The face, once the worker has read it: "hole Ø6.5 × 12, axis Z at (10, 15)". */
+  surface: string | null;
+  /** The code the note is written above (on the model), or the code nearest it (on the target). */
+  code: { file: string; line: number; call: string } | null;
+  text: string;
 }
 
 export interface State {
@@ -91,6 +117,15 @@ export interface State {
   sectionResult: { target: Section | null; model: Section | null } | null;
 
   catalog: CatalogState | null;
+
+  notes: NotesState | null;
+  /** The next click on the part starts a note. */
+  noteMode: boolean;
+  draft: NoteDraft | null;
+  /** The note whose card is open, by the number on its pin. */
+  openNote: number | null;
+  /** Why the last change to the notes did not go through. */
+  notesMessage: string | null;
 }
 
 const STORAGE_KEY = "scad-designer:project";
@@ -154,6 +189,11 @@ export const useApp = create<State>(() => ({
   section: null,
   sectionResult: null,
   catalog: null,
+  notes: null,
+  noteMode: false,
+  draft: null,
+  openNote: null,
+  notesMessage: null,
 }));
 
 // Keep the work across reloads (per browser; a convenience, not storage).

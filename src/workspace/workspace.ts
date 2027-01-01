@@ -2,7 +2,7 @@
 //
 // Everything is in millimetres. Deviation is signed as in core/analysis/compare.ts: positive = the model is short of the target (missing material), negative = it overshoots (excess).
 
-import { bounds, boundsDiagonal, boundsSize, openEdgeCount, surfaceArea, transformMesh, triangleAreas, volume, type Bounds, type Mesh } from "@/core/mesh/mesh";
+import { bounds, boundsSize, openEdgeCount, surfaceArea, transformMesh, triangleAreas, volume, type Bounds, type Mesh } from "@/core/mesh/mesh";
 import { compareMeshes, type CompareResult } from "@/core/analysis/compare";
 import { volumeDifference, type VolumeDifference } from "@/core/analysis/volume";
 import { SurfaceQuery } from "@/core/analysis/surface";
@@ -11,8 +11,11 @@ import { axisPlane, frameFor, sectionMesh, type Section, type SectionFrame, type
 import { sectionToScad } from "@/core/analysis/section-scad";
 import { deviationColor, MODEL_COLOR, rgbHex, TARGET_COLOR, tagColor } from "@/core/colormap";
 import { plotLoops, renderLayers, unionBounds, type Layer, type Pin, type ViewName } from "@/core/raster/raster";
-import { connectedPieces, faceAt, meshAdjacency, type FaceFit, type MeshAdjacency } from "@/core/analysis/feature";
-import { collectNotes, type Note, type NoteProblem } from "@/core/scad/notes";
+import type { MeshAdjacency } from "@/core/analysis/feature";
+import { placeNote, type NoteModel, type PlacedNote } from "@/core/analysis/place-notes";
+import { collectNotes, type NoteProblem } from "@/core/scad/notes";
+
+export type { PlacedNote } from "@/core/analysis/place-notes";
 import { encodePng } from "@/core/raster/png";
 import { renderProject, type ParamValue, type Project, type RenderOutput } from "@/engine/pipeline";
 import type { SourceTag } from "@/core/scad/instrument";
@@ -47,31 +50,6 @@ interface ModelState {
   output: RenderOutput;
   query?: SurfaceQuery;
   adjacency?: MeshAdjacency;
-}
-
-/** A note from the code, placed on the geometry of the render it was read with. */
-export interface PlacedNote {
-  /** The number on its pin. */
-  id: number;
-  /** The file gave no number; this one is only for this render. */
-  numbered?: false;
-  kind: "note" | "ask";
-  file: string;
-  line: number;
-  text: string;
-  /** The person's answer to a question. */
-  answer?: string;
-  on: "model" | "target";
-  at?: Vec3;
-  /** The code it is about: the call or module right below it — or, for a note on the target or one about no code, the code that made the model surface nearest its pin. */
-  code?: { file: string; line: number; call: string; inModule?: string; found: "below the note" | "by its point"; distance?: number };
-  /** Where its pin stands, mm. */
-  pin?: Vec3;
-  /** The face under the pin. */
-  surface?: FaceFit extends infer F ? (F extends unknown ? Omit<F, "triangles"> : never) : never;
-  /** How many separate pieces are traced to the code below it, when more than one (a module used more than once puts the same tags on every copy). */
-  pieces?: number;
-  warning?: string;
 }
 
 export interface NoteReport {
@@ -193,8 +171,17 @@ export class Workspace {
   /** Read the notes in a render's sources and place them on it; null when there are none. */
   private readNotes(project: Project, output: RenderOutput): NoteReport | null {
     const { notes, problems } = collectNotes(project.files, output.trace?.result.parsed);
+    // The agent works on what is open; done notes are only counted.
     const live = notes.filter((n) => n.kind !== "done");
-    this.placed = live.map((n) => this.placeNote(n, output));
+    const model = output.ok && output.mesh && this.model?.output === output ? this.model : null;
+    const geometry: NoteModel | null = model ? { mesh: output.mesh!, triTags: output.triTags!, sites: output.tags, query: model.query, adjacency: model.adjacency } : null;
+    const ctx = { model: geometry, target: this.target, noModel: "the render failed", traceNote: output.traceNote };
+    this.placed = live.map((n) => placeNote(n, n.owner && output.trace ? output.trace.tagsAt(n.file, n.owner.nameStart) : null, ctx));
+    // Keep what placing built for the next call.
+    if (model && geometry) {
+      model.query = geometry.query;
+      model.adjacency = geometry.adjacency;
+    }
     const report: NoteReport = {
       open: this.placed.filter((n) => n.kind === "note"),
       answered: this.placed.filter((n) => n.kind === "ask" && n.answer !== undefined),
@@ -211,90 +198,6 @@ export class Workspace {
     }
     this.notes = notes.length > 0 || problems.length > 0 ? report : null;
     return this.notes;
-  }
-
-  private placeNote(n: Note, output: RenderOutput): PlacedNote {
-    const out: PlacedNote = {
-      id: n.pin,
-      ...(n.id === null ? { numbered: false as const } : {}),
-      kind: n.kind as "note" | "ask",
-      file: n.file,
-      line: n.line,
-      text: n.text,
-      ...(n.answer !== undefined ? { answer: n.answer } : {}),
-      on: n.onTarget ? "target" : "model",
-      ...(n.at ? { at: n.at } : {}),
-    };
-    const model = output.ok && output.mesh && this.model?.output === output ? this.model : null;
-    const surfaceOf = (fit: FaceFit): PlacedNote["surface"] => {
-      const { triangles: _t, ...rest } = fit;
-      void _t;
-      return rest as PlacedNote["surface"];
-    };
-    const reach = (mesh: Mesh) => Math.max(1, 0.05 * boundsDiagonal(bounds(mesh)));
-    const nearestCode = (p: Vec3) => {
-      if (!model?.output.trace) return undefined;
-      const hit = (model.query ??= new SurfaceQuery(model.output.mesh!)).closest(...p);
-      const tag = hit ? model.output.triTags![hit.tri] : 0;
-      const site = tag ? model.output.tags[tag - 1] : undefined;
-      if (!hit || !site) return undefined;
-      return { file: site.file, line: site.line, call: site.snippet, ...(site.module ? { inModule: site.module } : {}), found: "by its point" as const, distance: round(hit.distance, 2) };
-    };
-
-    if (n.onTarget) {
-      if (!this.target) return { ...out, warning: "No target is open to pin it on." };
-      if (!n.at) return { ...out, warning: "A note on the target needs at [x, y, z] to say where." };
-      const t = this.target;
-      const hit = (t.query ??= new SurfaceQuery(t.mesh)).closest(...n.at)!;
-      const code = nearestCode(hit.point);
-      return {
-        ...out,
-        ...(code ? { code } : {}),
-        pin: roundVec(hit.point, 2) as Vec3,
-        surface: surfaceOf(faceAt(t.mesh, (t.adjacency ??= meshAdjacency(t.mesh)), hit.tri)),
-        ...(hit.distance > reach(t.mesh) ? { warning: `The target's surface is ${round(hit.distance, 1)} mm from where the note was pinned: the target may be placed differently from when it was written.` } : {}),
-      };
-    }
-
-    const below = n.owner ? { file: n.file, line: n.owner.line, call: n.owner.snippet, ...(n.owner.module ? { inModule: n.owner.module } : {}), found: "below the note" as const } : undefined;
-    if (!model) return { ...out, ...(below ? { code: below } : {}), warning: "Not placed: the render failed." };
-    const { output: o } = model;
-    const mesh = o.mesh!;
-    const adj = (model.adjacency ??= meshAdjacency(mesh));
-    const sameTag = (tri: number) => (t: number) => o.triTags![t] === o.triTags![tri];
-    const onPoint = (why: string): PlacedNote => {
-      if (!n.at) return { ...out, ...(below ? { code: below } : {}), warning: `${why}; with at [x, y, z] it would be pinned there.` };
-      const hit = (model.query ??= new SurfaceQuery(mesh)).closest(...n.at)!;
-      const code = below ?? nearestCode(hit.point);
-      return { ...out, ...(code ? { code } : {}), pin: roundVec(hit.point, 2) as Vec3, surface: surfaceOf(faceAt(mesh, adj, hit.tri, o.trace ? sameTag(hit.tri) : undefined)), warning: `${why}; pinned by its point.` };
-    };
-    if (!n.owner) return onPoint(`It is about no code (${n.unowned})`);
-    if (!o.trace) return onPoint(o.traceNote ?? "The render was not traced");
-    const tags = new Set(o.trace.tagsAt(n.file, n.owner.nameStart));
-    const tris: number[] = [];
-    o.triTags!.forEach((t, f) => {
-      if (tags.has(t)) tris.push(f);
-    });
-    if (tris.length === 0) return onPoint("The code below it makes no surface in the render (cut away, or hidden by % or *)");
-
-    const pieces = connectedPieces(adj, tris);
-    // Pinned at its point on what the code makes; without one, in the middle of the largest piece.
-    const candidates = n.at ? tris : pieces.reduce((best, p) => (pieceArea(adj, p) > pieceArea(adj, best) ? p : best));
-    const aim: Vec3 = n.at ?? areaCentroid(mesh, adj, candidates);
-    const sub = new SurfaceQuery({ positions: mesh.positions, indices: Uint32Array.from(candidates.flatMap((f) => [mesh.indices[3 * f], mesh.indices[3 * f + 1], mesh.indices[3 * f + 2]])) });
-    const hit = sub.closest(...aim)!;
-    const tri = candidates[hit.tri];
-    const warnings: string[] = [];
-    if (n.at && hit.distance > reach(mesh)) warnings.push(`What the code below it makes is now ${round(hit.distance, 1)} mm from where the note was pinned: the code has moved, or the note is above the wrong line.`);
-    if (!n.at && pieces.length > 1) warnings.push(`${pieces.length} separate pieces are traced to the code below it; without at [x, y, z] the note is pinned on the largest.`);
-    return {
-      ...out,
-      code: below!,
-      pin: roundVec(hit.point, 2) as Vec3,
-      surface: surfaceOf(faceAt(mesh, adj, tri, sameTag(tri))),
-      ...(pieces.length > 1 ? { pieces: pieces.length } : {}),
-      ...(warnings.length ? { warning: warnings.join(" ") } : {}),
-    };
   }
 
   compare(opts: { tolerance?: number; samples?: number; volume?: boolean } = {}) {
@@ -596,21 +499,4 @@ export function rotationMatrix([ax, ay, az]: Vec3): number[] {
     [-sy, cy * sx, cy * cx],
   ];
   return [r[0][0], r[1][0], r[2][0], 0, r[0][1], r[1][1], r[2][1], 0, r[0][2], r[1][2], r[2][2], 0, 0, 0, 0, 1];
-}
-
-function pieceArea(adj: MeshAdjacency, tris: number[]): number {
-  let a = 0;
-  for (const f of tris) a += adj.areas[f];
-  return a;
-}
-
-function areaCentroid(mesh: Mesh, adj: MeshAdjacency, tris: number[]): Vec3 {
-  const c: Vec3 = [0, 0, 0];
-  let total = 0;
-  for (const f of tris) {
-    const a = adj.areas[f];
-    total += a;
-    for (let k = 0; k < 3; k++) for (let d = 0; d < 3; d++) c[d] += (a * mesh.positions[3 * mesh.indices[3 * f + k] + d]) / 3;
-  }
-  return total > 0 ? [c[0] / total, c[1] / total, c[2] / total] : [mesh.positions[3 * mesh.indices[3 * tris[0]]], mesh.positions[3 * mesh.indices[3 * tris[0]] + 1], mesh.positions[3 * mesh.indices[3 * tris[0]] + 2]];
 }

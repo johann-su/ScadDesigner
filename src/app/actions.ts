@@ -1,7 +1,7 @@
 // What the UI does: render, compare, open and save files, select. Components call these; state lands in the store.
 
 import { useApp, nextSeq, type EngineKind, type Target } from "./store";
-import { AnalysisClient } from "./analysis-client";
+import { analysis, syncModel } from "./analysis-client";
 import { WasmEngine } from "@/engine/wasm-engine";
 import { HttpEngine, probeHttpEngine } from "@/engine/http-engine";
 import { customizerParams, renderProject } from "@/engine/pipeline";
@@ -21,8 +21,6 @@ const engines: Record<EngineKind, Engine> = {
   native: new HttpEngine(nativeBase),
 };
 
-const analysis = new AnalysisClient();
-let analysisModelSeq = -1;
 let renderAbort: AbortController | null = null;
 let renderTimer: ReturnType<typeof setTimeout> | null = null;
 let paramsSource: string | null = null;
@@ -105,13 +103,6 @@ export function setParam(name: string, value: string | number | boolean | number
   scheduleRender(300);
 }
 
-async function syncModel() {
-  const { render, renderSeq } = get();
-  if (analysisModelSeq === renderSeq) return;
-  await analysis.call({ method: "setModel", mesh: render?.ok ? render.mesh : null, tags: render?.ok ? render.triTags : null });
-  analysisModelSeq = renderSeq;
-}
-
 export async function compareNow(): Promise<void> {
   const { target, render, tolerance, renderSeq } = get();
   if (!target || !render?.ok) return;
@@ -167,8 +158,10 @@ export async function openTargetFile(file: File): Promise<void> {
 }
 
 async function setTarget(target: Target | null) {
+  // The worker first: what the store change sets off (notes on the target are placed again) reaches it after the new target.
+  const sent = analysis.call({ method: "setTarget", mesh: target?.mesh ?? null });
   set({ target, comparison: null, fields: null, targetMode: target && get().targetMode === "hidden" ? "ghost" : get().targetMode });
-  await analysis.call({ method: "setTarget", mesh: target?.mesh ?? null });
+  await sent;
   if (target) {
     const b = bounds(target.mesh);
     set({ focus: { min: b.min, max: b.max, seq: nextSeq() } });
@@ -298,6 +291,31 @@ async function pollLinked() {
     // The file went away or permission was revoked: stop following it.
     unlink();
   }
+}
+
+/**
+ * Replace a file's text with an edit computed from `expected` (the source the edit's offsets refer to). Refused, with the reason returned, when the file no longer holds that text: in the editor, or — for a linked file — on disk, where an agent may have just written. A linked file is written at once, so the agent sees the change; others are left unsaved like any edit. Renders after.
+ */
+export async function writeSource(file: string, expected: string, next: string): Promise<string | null> {
+  const { files, main } = get();
+  if (files[file] !== expected) return "The code changed since the last render. Try again once it has rendered.";
+  if (linkedHandle && file === main) {
+    try {
+      const disk = await (await linkedHandle.getFile()).text();
+      if (disk !== expected) return "The file changed on disk. Try again once it has loaded.";
+      const writable = await linkedHandle.createWritable();
+      await writable.write(next);
+      await writable.close();
+      linkedModified = (await linkedHandle.getFile()).lastModified;
+    } catch (err) {
+      return `Could not write ${file}: ${(err as Error).message}`;
+    }
+    set({ files: { ...get().files, [file]: next }, unsaved: false });
+  } else {
+    set({ files: { ...files, [file]: next }, unsaved: true });
+  }
+  void renderNow();
+  return null;
 }
 
 export function unlink() {

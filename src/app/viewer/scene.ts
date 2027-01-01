@@ -1,4 +1,4 @@
-// The 3D viewport, imperatively: three.js scene, camera and controls, the model (coloured by source part, plainly, or by deviation), the target (ghost, solid, deviation or hidden), picking and hover readouts. Renders on demand — on camera moves, resizes and content changes — never in a loop. Z is up, as in OpenSCAD.
+// The 3D viewport, imperatively: three.js scene, camera and controls, the model (coloured by source part, plainly, or by deviation), the target (ghost, solid, deviation or hidden), picking and hover readouts, and where note pins stand on the screen. Renders on demand — on camera moves, resizes and content changes — never in a loop. Z is up, as in OpenSCAD.
 
 import {
   AmbientLight, Box3, BufferAttribute, BufferGeometry, Color, DirectionalLight, DoubleSide, EdgesGeometry, GridHelper, Group,
@@ -27,9 +27,27 @@ export interface HoverInfo {
   on: "model" | "target";
 }
 
+/** A click in note mode: the surface it landed on, the triangle (of the model or target mesh, as the store holds it) and the point. */
+export interface NoteHit {
+  on: "model" | "target";
+  tri: number;
+  point: [number, number, number];
+  tag?: number;
+}
+
+/** A pin's place on the canvas, in CSS pixels; hidden when a solid surface lies in front of it. */
+export interface PinScreen {
+  key: string;
+  x: number;
+  y: number;
+  hidden: boolean;
+}
+
 export interface SceneCallbacks {
   onPick(tag: number | null): void;
   onHover(info: HoverInfo | null): void;
+  onNotePick(hit: NoteHit | null): void;
+  onPins(pins: PinScreen[]): void;
 }
 
 const VIEWS: Record<ViewName, [number, number, number]> = {
@@ -67,6 +85,9 @@ export class SceneController {
   private down: { x: number; y: number } | null = null;
   private clipPlane: Plane | null = null;
   private sectionLines: LineSegments[] = [];
+  private noteMode = false;
+  private pins: { key: string; at: Vector3 }[] = [];
+  private pinsSent = "";
 
   constructor(private readonly host: HTMLElement, private readonly cb: SceneCallbacks) {
     this.renderer = new WebGLRenderer({ antialias: true, alpha: true });
@@ -206,6 +227,19 @@ export class SceneController {
     draw(result.target, style.getPropertyValue("--target").trim() || "#e8822e");
     draw(result.model, style.getPropertyValue("--layout-blue").trim() || "#2c54c8");
     this.applyModes();
+  }
+
+  /** In note mode a click starts a note instead of selecting. */
+  setNoteMode(on: boolean) {
+    this.noteMode = on;
+    this.renderer.domElement.classList.toggle("is-noting", on);
+  }
+
+  /** Points to follow on screen (note pins); their places come back through onPins after every frame. */
+  setPins(pins: { key: string; at: [number, number, number] }[]) {
+    this.pins = pins.map((p) => ({ key: p.key, at: new Vector3(...p.at) }));
+    this.pinsSent = "";
+    this.requestFrame();
   }
 
   /** Tags to emphasise (selection, or what the editor cursor sits in); everything else is dimmed. */
@@ -353,7 +387,59 @@ export class SceneController {
     return this.model.tags[tri];
   }
 
+  /** Where a click in note mode lands: on the model, unless Alt is held or the ray misses it, else on the target however it is drawn (a ghost too). */
+  private noteHit(e: PointerEvent): NoteHit | null {
+    this.raycaster.setFromCamera(this.pointer(e), this.camera);
+    this.raycaster.firstHitOnly = true;
+    const hitOn = (obj: ThreeMesh | null | undefined, field?: DeviationField) => {
+      if (!obj) return null;
+      const [hit] = this.raycaster.intersectObject(obj, false);
+      if (!hit?.face) return null;
+      return { tri: field ? field.sourceTri[Math.floor(hit.faceIndex ?? 0)] : Math.floor(hit.face.a / 3), point: hit.point.toArray() as [number, number, number] };
+    };
+    if (!e.altKey && this.model) {
+      const onModel = this.modelField?.visible ? hitOn(this.modelField, this.fields?.model) : this.model.object.visible ? hitOn(this.model.object) : null;
+      if (onModel) return { on: "model", ...onModel, tag: this.model.tags[onModel.tri] };
+    }
+    if (this.target && this.targetMode !== "hidden") {
+      const onTarget = this.targetField?.visible ? hitOn(this.targetField, this.fields?.target) : hitOn(this.target.object);
+      if (onTarget) return { on: "target", ...onTarget };
+    }
+    return null;
+  }
+
+  /** Project the pins and tell which are behind a solid surface; sent only when something moved. */
+  private emitPins() {
+    if (this.pins.length === 0 && this.pinsSent === "[]") return;
+    const el = this.renderer.domElement;
+    const w = el.clientWidth, h = el.clientHeight;
+    const occluders = [
+      this.model?.object.visible && !(this.model.object.material as Material).transparent ? this.model.object : null,
+      this.modelField?.visible ? this.modelField : null,
+      this.target?.object.visible && this.targetMode === "solid" ? this.target.object : null,
+      this.targetField?.visible ? this.targetField : null,
+    ].filter((o): o is ThreeMesh => !!o);
+    this.raycaster.firstHitOnly = true;
+    const out: PinScreen[] = this.pins.map(({ key, at }) => {
+      const v = at.clone().project(this.camera);
+      const toPin = at.clone().sub(this.camera.position);
+      const dist = toPin.length();
+      this.raycaster.set(this.camera.position, toPin.normalize());
+      const slack = Math.max(0.05, dist * 1e-3);
+      const hidden = v.z > 1 || occluders.some((o) => {
+        const [hit] = this.raycaster.intersectObject(o, false);
+        return !!hit && hit.distance < dist - slack;
+      });
+      return { key, x: ((v.x + 1) / 2) * w, y: ((1 - v.y) / 2) * h, hidden };
+    });
+    const sent = JSON.stringify(out.map((p) => [p.key, Math.round(p.x), Math.round(p.y), p.hidden]));
+    if (sent === this.pinsSent) return;
+    this.pinsSent = sent;
+    this.cb.onPins(out);
+  }
+
   private pick(e: PointerEvent) {
+    if (this.noteMode) return this.cb.onNotePick(this.noteHit(e));
     const found = this.intersect(e);
     if (!found) return this.cb.onPick(null);
     const tag = this.tagOf(found.hit, found.on, found.field);
@@ -419,6 +505,7 @@ export class SceneController {
     requestAnimationFrame(() => {
       this.frameRequested = false;
       this.renderer.render(this.scene, this.camera);
+      this.emitPins();
     });
   }
 }

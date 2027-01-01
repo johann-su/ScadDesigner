@@ -26,6 +26,8 @@ function summary() {
       ? { status: s.catalog.status, message: s.catalog.message, model: s.catalog.session?.model ?? null, file: s.catalog.session?.file ?? null, modes: s.catalog.session?.modes ?? [] }
       : null,
     selected: s.selected.map((tag) => ({ tag, line: r?.tags[tag - 1]?.line, call: r?.tags[tag - 1]?.snippet })),
+    // The notes in the code (// @note …) as the last render placed them.
+    notes: (s.notes?.placed ?? []).map((n) => ({ id: n.id, kind: n.kind, text: n.text, ...(n.answer ? { answer: n.answer } : {}), on: n.on, line: n.line, code: n.code ? { line: n.code.line, call: n.code.call } : null, pin: n.pin ?? null, surface: n.surface?.summary ?? null, ...(n.warning ? { warning: n.warning } : {}) })),
     fit: c
       ? {
           tolerance: s.tolerance,
