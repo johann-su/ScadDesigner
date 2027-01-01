@@ -144,37 +144,69 @@ kbd {
   min-height: 0;
 }
 
+/* --console-height is set by the console's splitter (px); the clamp keeps 64px of console and 120px of code. */
 .code-column {
   display: grid;
-  grid-template-rows: 1fr minmax(64px, 26%);
+  grid-template-rows: 1fr clamp(64px, var(--console-height, 26%), 100% - 120px);
   position: relative;
   min-height: 0;
   background: var(--code-bg);
 }
 
-/* The splitter straddles the 1px rule between code and view, leaning into the view so it stays off the editor's scrollbar; the rule turns blue under it. */
+/* Holds the console's splitter, which would scroll away inside the console itself. */
+.console-pane {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  position: relative;
+  min-height: 0;
+}
+
 .splitter {
   position: absolute;
-  top: 0;
-  bottom: 0;
-  right: -6px;
-  width: 8px;
   z-index: 1;
-  cursor: col-resize;
   touch-action: none;
 }
 
 .splitter::after {
   content: "";
   position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 1px;
-  width: 3px;
   background: transparent;
   transition: background-color 120ms;
 }
 
+/* Between code and view: straddles the 1px rule, leaning into the view so it stays off the editor's scrollbar. */
+.splitter.is-right {
+  top: 0;
+  bottom: 0;
+  right: -6px;
+  width: 8px;
+  cursor: col-resize;
+}
+
+.splitter.is-right::after {
+  top: 0;
+  bottom: 0;
+  left: 1px;
+  width: 3px;
+}
+
+/* Between code and console: straddles the console's top rule, leaning into the console so it stays off the editor's horizontal scrollbar. */
+.splitter.is-top {
+  left: 0;
+  right: 0;
+  top: -2px;
+  height: 8px;
+  cursor: row-resize;
+}
+
+.splitter.is-top::after {
+  left: 0;
+  right: 0;
+  top: 1px;
+  height: 3px;
+}
+
+/* The rule turns grey under a resting pointer, blue while dragged or focused. */
 .splitter:hover::after {
   background: var(--rule-strong);
   transition-delay: 150ms;
@@ -206,7 +238,9 @@ kbd {
     grid-auto-rows: minmax(320px, auto);
     overflow: auto;
   }
+  /* Stacked, the code column grows with its content: there is no fixed size to share out, so the splitters are off. */
   .code-column {
+    grid-template-rows: 1fr minmax(64px, 26%);
     min-height: 420px;
   }
   .splitter {

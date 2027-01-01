@@ -33,8 +33,11 @@ export function App() {
       <main className="workspace">
         <div className="code-column">
           <ScadEditor />
-          <ConsolePanel />
-          <Splitter variable="--code-width" storageKey="scad-designer:code-width" label="Resize code and 3D view" />
+          <div className="console-pane">
+            <ConsolePanel />
+            <Splitter edge="top" variable="--console-height" storageKey="scad-designer:console-height" label="Resize code and console" />
+          </div>
+          <Splitter edge="right" variable="--code-width" storageKey="scad-designer:code-width" label="Resize code and 3D view" />
         </div>
         <Viewport />
         <Inspector />
