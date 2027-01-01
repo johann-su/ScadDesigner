@@ -6,6 +6,7 @@ import { Viewport } from "./viewer/Viewport";
 import { Inspector } from "./panels/Inspector";
 import { dropFiles, probeEngines } from "./actions";
 import { initCatalog } from "./catalog";
+import { Splitter } from "./ui";
 
 export function App() {
   useEffect(() => {
@@ -33,6 +34,7 @@ export function App() {
         <div className="code-column">
           <ScadEditor />
           <ConsolePanel />
+          <Splitter variable="--code-width" storageKey="scad-designer:code-width" label="Resize code and 3D view" />
         </div>
         <Viewport />
         <Inspector />

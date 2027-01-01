@@ -135,9 +135,10 @@ kbd {
   height: 100%;
 }
 
+/* --code-width is set by the splitter (px); the clamp keeps 340px of code and 280px of view whatever the window does. */
 .workspace {
   display: grid;
-  grid-template-columns: minmax(340px, 38%) 1fr 320px;
+  grid-template-columns: clamp(340px, var(--code-width, 38%), 100% - 320px - 280px) 1fr 320px;
   gap: 1px;
   background: var(--rule);
   min-height: 0;
@@ -146,13 +147,52 @@ kbd {
 .code-column {
   display: grid;
   grid-template-rows: 1fr minmax(64px, 26%);
+  position: relative;
   min-height: 0;
   background: var(--code-bg);
 }
 
+/* The splitter straddles the 1px rule between code and view, leaning into the view so it stays off the editor's scrollbar; the rule turns blue under it. */
+.splitter {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -6px;
+  width: 8px;
+  z-index: 1;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.splitter::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 1px;
+  width: 3px;
+  background: transparent;
+  transition: background-color 120ms;
+}
+
+.splitter:hover::after {
+  background: var(--rule-strong);
+  transition-delay: 150ms;
+}
+
+.splitter.is-dragging::after,
+.splitter:focus-visible::after {
+  background: var(--layout-blue);
+  transition-delay: 0s;
+}
+
+.splitter:focus-visible {
+  outline: none;
+}
+
 @media (max-width: 1100px) {
   .workspace {
-    grid-template-columns: minmax(300px, 44%) 1fr;
+    grid-template-columns: clamp(300px, var(--code-width, 44%), 100% - 280px) 1fr;
   }
   .inspector {
     grid-column: 1 / -1;
@@ -168,6 +208,9 @@ kbd {
   }
   .code-column {
     min-height: 420px;
+  }
+  .splitter {
+    display: none;
   }
   .viewport {
     min-height: 360px;
