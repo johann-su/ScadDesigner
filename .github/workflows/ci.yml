@@ -68,6 +68,20 @@ jobs:
           echo "OPENSCAD_BIN=$HOME/openscad/squashfs-root/AppRun" >> "$GITHUB_ENV"
           "$HOME/openscad/squashfs-root/AppRun" --version
 
+      # The pinned OpenSCAD WebAssembly build and BOSL2, checksum-checked by the script: the build ships them as the Dockerfile's does, and the native tests render BOSL2 code with the bundled copy.
+      - name: Restore OpenSCAD WebAssembly and BOSL2
+        id: fetched
+        uses: actions/cache@v6
+        with:
+          path: |
+            public/openscad
+            public/libraries
+          key: fetch-openscad-${{ hashFiles('scripts/fetch-openscad.mjs') }}
+
+      - name: Fetch OpenSCAD WebAssembly and BOSL2
+        if: steps.fetched.outputs.cache-hit != 'true'
+        run: npm run fetch:openscad
+
       - name: Typecheck and build
         run: npm run build
 

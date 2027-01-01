@@ -42,6 +42,8 @@ Keep new logic in `src/core` (or `src/workspace`) with tests, and keep `src/app`
 
 `npm test` runs `src/**/*.test.ts` with Node's test runner through `tsx` (`node:test` + `node:assert/strict`, no Vitest/Jest). Tests named `*.native.test.ts` need `openscad` (2025+, Manifold) and skip without it; set `OPENSCAD_BIN` to point at one. `*.slicer.test.ts` also needs OrcaSlicer (`ORCASLICER_BIN`, or the macOS app); `npm run check:slicer` compares the FDM check with it case by case, on the test fixtures, threshold sweeps (`--sweeps`) or any .scad or mesh file.
 
+CI (`.github/workflows/ci.yml`) builds and runs the whole suite on Node 22 and 26, with BOSL2 fetched and the Linux OpenSCAD of the snapshot `scripts/fetch-openscad.mjs` pins, so only the slicer tests skip there. It fails if that OpenSCAD doesn't start, rather than letting the native tests skip.
+
 Write tests that assert observable behaviour and name the rule they protect ("a cut face carries the cutter's tag"), cover the edges where regressions hide, and build fixtures in memory (`src/core/mesh/primitives.ts`, renders through the native engine) rather than committing binary files. Don't assert exact floating-point strings — match the structure and check numbers within a tolerance.
 
 ## Code organization

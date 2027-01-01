@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { unzipSync, zipSync } from "fflate";
 
+// CI runs the native tests on the Linux AppImage of this same snapshot: bump OPENSCAD_VERSION and OPENSCAD_SHA256 in .github/workflows/ci.yml with it.
 const OPENSCAD = {
   version: "2026.11.12",
   url: "https://files.openscad.org/snapshots/OpenSCAD-2026.11.12-WebAssembly-web.zip",
