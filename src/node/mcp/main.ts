@@ -1,6 +1,6 @@
-// scad-designer MCP server (stdio). Add it to an agent, e.g. Claude Code:
+// scad-designer MCP server (stdio). Add it to an agent's app on this computer, through the launcher (bin/scad-designer-mcp.mjs), which resolves this checkout's imports from any folder — e.g. Claude Code:
 //
-//   claude mcp add scad-designer -- npx tsx /path/to/ScadDesigner/src/node/mcp/main.ts
+//   claude mcp add --scope user scad-designer -e SCAD_DESIGNER_ORIGINS=https://scad.example.com -- node /path/to/ScadDesigner/bin/scad-designer-mcp.mjs
 //
 // With a ScadDesigner tab connected (the person opens the app in a browser on this machine — served here or from its site — and connects it to an agent on this computer), the tools run in that tab, on what the person sees, and nothing passes through the site (bridge.ts); without one they run here, headless, with the native OpenSCAD (OPENSCAD_BIN, or `openscad` on the PATH; a 2025+ build with the Manifold backend — source tags need its per-triangle colours). stdout carries only protocol messages; everything else goes to stderr.
 //
