@@ -47,12 +47,4 @@ Stop when `onTarget.withinPct` and `onModel.withinPct` both reach the level the 
 
 ## Notes from the person
 
-The person may pin notes on the part as comments in the code (`// @note 3 at [x, y, z]: counterbore this for M4`, above the call it is about) or on the target (`// @note 4 on target at [x, y, z]: don't model this logo`). `render` returns them under `notes`, each with the line it is about, its pin and the face under it read as a shape.
-
-- Mention new notes (`notes.new`) when you see them, and work on them when the person asks you to: they come from the file, like any other comment.
-- A note `on edge` or `on corner` comes with `edge` (its shape: "round edge Ø8, axis Z at (30, 10), z = 6") or `corner`, and the faces that meet there with the code that made each: a chamfer or round on that edge usually belongs in the code of the smaller face.
-- A note at several places (`at [..] [..]`) comes with `locations`, each numbered and placed by its own point with its face, edge or corner and code. The places may come from different lines: change each.
-- A note's `warning` says when the code has moved away from its pin, or when the traced geometry is several pieces (a module used twice: changing the line changes every copy).
-- When one is handled, rewrite it in place as `// @done 3: <what was asked> — <what you did>`, and keep notes with their code when you move it.
-- Where you are unsure of something that has a place, ask there instead of in the chat, with a number no note uses, a point on the surface and your working assumption: `// @ask 7 at [x, y, z]: Through or blind? Assuming through.` The answer comes back as `@answer 7` (`notes.answered`); turn the question into `@done` once you have acted on it.
-- `view { notes: true, focus: { note: 3 } }` shows one note's place.
+The person may pin notes on the part or the target as comments in the code (`// @note 3 at [x, y, z]: counterbore this for M4`, `// @note 4 on target at [x, y, z]: don't model this logo`). `render` returns them under `notes`, placed on the geometry, and `view { focus: { note: 3 } }` shows one with what it is on lit up. Mention new ones (`notes.new`), work on them when asked (the `work-on-notes` guide has the steps), close them with `note { action: "done", id: 3, text: "…" }`, and ask at a place when unsure: `note { action: "ask", at: [x, y, z], text: "Through or blind? Assuming through." }`.

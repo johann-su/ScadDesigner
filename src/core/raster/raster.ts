@@ -21,6 +21,14 @@ export interface Layer {
   edges?: boolean;
   /** Take the edges from this mesh instead — the unrefined original of a colour-mapped layer, whose refinement grid is no feature. */
   edgeSource?: { positions: Float32Array; indices: Uint32Array };
+  /** Triangles tinted in a colour (what a note is on, as the browser lights it): per triangle 0 for none or 1 + an index into `colors`. */
+  tint?: { tris: Uint8Array | Uint16Array; colors: RGB[] };
+}
+
+/** A polyline drawn over the picture in a dark casing (an edge a note is on); where a surface hides it, it is drawn faded. */
+export interface Line {
+  points: Vec3[];
+  color: RGB;
 }
 
 export interface RenderSpec {
@@ -34,6 +42,7 @@ export interface RenderSpec {
   margin?: number;
   /** Numbered pins on the surface (notes); one behind the part is drawn faded. */
   pins?: Pin[];
+  lines?: Line[];
 }
 
 export interface Pin {
@@ -167,6 +176,13 @@ export function renderLayers(layers: Layer[], spec: RenderSpec): Image {
           } else {
             [r, g, bl] = base;
           }
+          const tinted = layer.tint?.tris[f];
+          if (tinted) {
+            const t = layer.tint!.colors[tinted - 1];
+            r = 0.3 * r + 0.7 * t[0];
+            g = 0.3 * g + 0.7 * t[1];
+            bl = 0.3 * bl + 0.7 * t[2];
+          }
           if (ghost) {
             ghostColor[4 * p] = r * shade;
             ghostColor[4 * p + 1] = g * shade;
@@ -195,6 +211,7 @@ export function renderLayers(layers: Layer[], spec: RenderSpec): Image {
     for (let k = 0; k < 3; k++) color[3 * p + k] = color[3 * p + k] * (1 - a) + ghostColor[4 * p + k] * a;
   }
 
+  if (spec.lines?.length) drawLines(spec.lines, toScreen, depth, color, W, H, depthSpan * 0.01);
   if (spec.pins?.length) drawPins(spec.pins, toScreen, depth, color, W, H, depthSpan * 0.01);
 
   // Downsample.
@@ -263,6 +280,53 @@ function drawEdges(layer: Layer, toScreen: (x: number, y: number, z: number) => 
         if (z < depth[p] - bias) continue;
         for (let k = 0; k < 3; k++) color[3 * p + k] = color[3 * p + k] * (1 - alpha) + ink[k] * alpha;
       }
+    }
+  }
+}
+
+/** Lines in a dark casing, in supersampled pixels, tested against the opaque surfaces: a stretch behind a surface is drawn at under half strength. Each pass gathers how strongly every pixel is covered and blends once, so the overlapping stamps along a line don't add up. */
+function drawLines(lines: Line[], toScreen: (x: number, y: number, z: number) => Vec3, depth: Float32Array, color: Float32Array, W: number, H: number, bias: number): void {
+  const ink: RGB = [0.11, 0.13, 0.16];
+  const cover = new Float32Array(W * H);
+  const which = new Int32Array(W * H);
+  const stamp = (cx: number, cy: number, r: number, a: number, line: number) => {
+    for (let y = Math.floor(cy - r); y <= Math.ceil(cy + r); y++) for (let x = Math.floor(cx - r); x <= Math.ceil(cx + r); x++) {
+      if (x < 0 || y < 0 || x >= W || y >= H || (x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2 > r * r) continue;
+      const p = y * W + x;
+      if (a > cover[p]) {
+        cover[p] = a;
+        which[p] = line;
+      }
+    }
+  };
+  // Casing first under every line, then the colours, so crossing lines don't cut each other's casing.
+  for (const pass of [0, 1]) {
+    cover.fill(0);
+    lines.forEach((line, li) => {
+      for (let i = 0; i + 1 < line.points.length; i++) {
+        const p0 = toScreen(...line.points[i]);
+        const p1 = toScreen(...line.points[i + 1]);
+        const steps = Math.ceil(Math.hypot(p1[0] - p0[0], p1[1] - p0[1])) + 1;
+        for (let s = 0; s <= steps; s++) {
+          const t = s / steps;
+          const x = p0[0] + (p1[0] - p0[0]) * t, y = p0[1] + (p1[1] - p0[1]) * t, z = p0[2] + (p1[2] - p0[2]) * t;
+          const ix = Math.floor(x), iy = Math.floor(y);
+          // Hidden only when the surface is clearly in front at every pixel around: an edge is where two faces meet, and one of them is always as near as the edge.
+          let around = Infinity;
+          for (let dy = -SS; dy <= SS; dy += SS) for (let dx = -SS; dx <= SS; dx += SS) {
+            const px = ix + dx, py = iy + dy;
+            around = Math.min(around, px >= 0 && py >= 0 && px < W && py < H ? depth[py * W + px] : -Infinity);
+          }
+          const a = z < around - bias ? 0.4 : 1;
+          stamp(x, y, pass === 0 ? 2.6 * SS : 1.6 * SS, pass === 0 ? 0.85 * a : a, li);
+        }
+      }
+    });
+    for (let p = 0; p < W * H; p++) {
+      const a = cover[p];
+      if (a === 0) continue;
+      const c = pass === 0 ? ink : lines[which[p]].color;
+      for (let k = 0; k < 3; k++) color[3 * p + k] = color[3 * p + k] * (1 - a) + c[k] * a;
     }
   }
 }

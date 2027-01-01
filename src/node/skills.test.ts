@@ -36,8 +36,8 @@ function calls(text: string): { tool: string; keys: Map<string, string | null>; 
   return out;
 }
 
-test("there are the three workflows, each named after its directory with a title and a description", () => {
-  assert.deepEqual(skills.map((s) => s.name), ["design-part", "inspect-part", "recreate-mesh"]);
+test("there are the four workflows, each named after its directory with a title and a description", () => {
+  assert.deepEqual(skills.map((s) => s.name), ["design-part", "inspect-part", "recreate-mesh", "work-on-notes"]);
   for (const s of skills) {
     assert.ok(s.title.length > 5 && s.description.length > 40, s.name);
     assert.ok(!s.body.startsWith("---"), `${s.name}: frontmatter left in the body`);

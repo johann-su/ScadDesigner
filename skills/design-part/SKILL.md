@@ -54,4 +54,4 @@ Report what you built and how it meets each requirement, with numbers measured f
 
 ## Notes from the person
 
-The person may pin notes on the part as comments in the code (`// @note 3 at [x, y, z]: …`). `render` returns them under `notes`, placed on the geometry, and the server instructions explain how to answer and close them. When you are unsure of something that has a place on the part, ask there with `// @ask` instead of guessing silently.
+The person may pin notes on the part as comments in the code (`// @note 3 at [x, y, z]: …`). `render` returns them under `notes`, placed on the geometry, and `view { focus: { note: 3 } }` shows one with what it is on lit up. Work on them when asked (the `work-on-notes` guide has the steps) and close each with `note { action: "done", id: 3, text: "…" }`. When you are unsure of something that has a place on the part, ask there instead of guessing silently: `note { action: "ask", at: [x, y, z], text: "6 or 6.35 thick? Assuming 6." }`.

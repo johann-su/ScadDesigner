@@ -93,6 +93,7 @@ It renders with the native OpenSCAD on the machine (`OPENSCAD_BIN`, or `openscad
 | `section` | Outlines at a plane as circles, rectangles and polygons (simplified to a point budget, corners kept), a picture, and the target's outline as OpenSCAD. |
 | `inspect` | What is at a point of the model or the target: the face as a shape (plane, hole Ø…, boss Ø…) or the nearest edge or corner, the code that made it, the wall thickness behind it and the gap in front of it. |
 | `trace` | What a line of code makes, or which line made the surface at a point. |
+| `note` | Close a note as done (saying what was done) or ask a question pinned at a point, in the file or in code passed as source, for clients that can't edit files. |
 | `guide` | The workflows below, for the model to read before a task. |
 | `params`, `export_model`, `close_target`, `status` | Customizer parameters, STL export, forgetting the target, workspace state. |
 
@@ -107,6 +108,7 @@ An LLM connected over MCP gets no skill files, so the server hands out its workf
 | [design-part](skills/design-part/SKILL.md) | A new part from a description, or a design changed to new requirements, checked with sections and measurements. |
 | [recreate-mesh](skills/recreate-mesh/SKILL.md) | A mesh (STL, 3MF, OBJ) as parametric OpenSCAD, compared until it matches. |
 | [inspect-part](skills/inspect-part/SKILL.md) | Sizes, holes, walls and gaps of a part, and what changed between two meshes. |
+| [work-on-notes](skills/work-on-notes/SKILL.md) | The notes the person pinned: see each one, change the code, check it at the place, close it or ask. |
 
 `src/node/skills.test.ts` checks every tool call the workflows show against the tools' schemas, so a workflow can't teach a call that fails. Working on this repository in Claude Code, `.mcp.json` starts the server and `.claude/skills/` links the same workflows as skills.
 
@@ -125,8 +127,8 @@ translate([0, 0, 6]) cube([6, 20, 14]); // @note 2: round the top edge of this w
 
 - A note on its own line is about the statement right below it, children included; one at the end of a line is about the statement that starts on that line; one above a module definition is about everything the module makes. Anywhere else (above an assignment, before a closing brace) it is about no code and is found by its point.
 - The head before the colon is optional: the number on the pin, `on target` for a note on the target mesh instead of the model, `on edge` or `on corner` for one on an edge or a corner (`on target edge` for both), and `at [x, y, z]` (mm) for the spot it was pinned to, which for an edge or a corner says which one. A note can be at several places, `at [x, y, z] [x, y, z] corner [x, y, z]`, each of the head's kind unless it names its own; each place is found again by its own point, and its pin reads 3.1, 3.2… while the note is open. The point picks the copy when the code makes several (a module used twice traces both copies to the same lines) and tells when the code has moved away from it.
-- `render` returns each open note with the code it is about, its pin, the face under the pin read as a shape ("hole Ø8 × 6, axis Z at (30, 10)") — or the edge or corner with the faces that meet there and the code that made each — warnings, and which notes are new since the last render; `view { notes: true }` draws the pins and `focus: { note: 1 }` zooms to one.
-- The agent closes a note by rewriting it as `// @done 1: <what was asked> — <what it did>`. Where it is unsure of something that has a place, it asks there: `// @ask 3 at [3, 10, 20]: 6 or 6.35 thick? Assuming 6.`, and the answer goes below as `// @answer 3: 6.35`.
+- `render` returns each open note with the code it is about, its pin, the face under the pin read as a shape ("hole Ø8 × 6, axis Z at (30, 10)") — or the edge or corner with the faces that meet there and the code that made each — warnings, which notes are new since the last render, and the done ones. `view { notes: true }` pins every open note, `notes: [3, 5]` only those (a done one too, in grey), each with the face it is on tinted or its edge drawn in its colour as the app lights them; `focus: { note: 1 }` frames one and shows it alone.
+- The agent closes a note as `// @done 1: <what was asked> — <what it did>`, with the `note` tool or by editing the file. Where it is unsure of something that has a place, it asks there: `// @ask 3 at [3, 10, 20]: 6 or 6.35 thick? Assuming 6.`, and the answer goes below as `// @answer 3: 6.35`. A note the person dismisses in the app is deleted from the code.
 - Notes are as trustworthy as the file they are in: the agent is told to mention new ones and to work on them when you ask it to.
 
 In the browser, **Note** writes these comments for you from a click on the part (see *Using it*); with the file linked, the agent sees a new note as soon as it is pinned.

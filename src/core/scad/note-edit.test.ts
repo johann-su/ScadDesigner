@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseScad } from "@/core/scad/parse";
 import { collectNotes, readNotes } from "@/core/scad/notes";
-import { formatNote, insertAnswer, insertNoteAbove, insertTargetNote, nextNoteId, removeNotes, setNoteDone, setNoteLocations } from "@/core/scad/note-edit";
+import { closeNote, formatNote, insertAnswer, insertNoteAbove, insertTargetNote, nextNoteId, removeNotes, setNoteDone, setNoteLocations } from "@/core/scad/note-edit";
 
 const callNamed = (src: string, name: string, nth = 0) => parseScad(src).calls.filter((c) => c.name === name)[nth];
 const shape = (src: string) => parseScad(src).calls.map((c) => [c.name, c.parent?.name ?? null]);
@@ -122,4 +122,24 @@ test("a note's places are rewritten in place, its number, kind and text kept, be
 test("a new note's number is past every number on a pin, numbered or not", () => {
   assert.equal(nextNoteId({ "m.scad": "cube(1);" }), 1);
   assert.equal(nextNoteId({ "m.scad": "// @note 4: a\n// @note: b\ncube(1);", "p.scad": "// @done 2: c\nsphere(1);" }), 6);
+});
+
+test("closing a note makes it done with what was asked and what was done, keeping its number, places and spot", () => {
+  const src = `difference() {
+  cube([40, 30, 10]);
+  // @note 3 on edge at [40, 0, 5] [40, 30, 5]: chamfer these
+  translate([10, 15, -1]) cylinder(d = 6.5, h = 12);
+}
+cube(5); /* @ask 4 on target at [1, 2, 3]: through or blind? */
+`;
+  const [edge, ask] = readNotes("main.scad", src).notes;
+  const closed = closeNote(src, edge, "chamfered 1 mm on line 4");
+  assert.ok(closed.includes("  // @done 3 on edge at [40, 0, 5] [40, 30, 5]: chamfer these — chamfered 1 mm on line 4\n  translate("));
+  const back = readNotes("main.scad", closed).notes[0];
+  assert.deepEqual([back.kind, back.id, back.element, back.locations.length, back.owner?.name], ["done", 3, "edge", 2, "translate"]);
+  // A block comment stays a block comment, beside its code; a question on the target stays on the target.
+  const asked = closeNote(src, ask, "made it through");
+  assert.ok(asked.includes("cube(5); /* @done 4 on target at [1, 2, 3]: through or blind? — made it through */"));
+  // Everything else is as it was.
+  assert.equal(asked.replace(/\/\* @done[^*]*\*\//, ""), src.replace(/\/\* @ask[^*]*\*\//, ""));
 });

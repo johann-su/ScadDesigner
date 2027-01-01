@@ -1,10 +1,10 @@
 // The MCP tools: the headless Workspace plus file access. Arguments are checked here by hand (the schemas are deliberately loose so clients don't drop them); a bad argument is a ToolError the model can read and correct.
 
 import { readFile, writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { loadMesh } from "@/core/mesh/load";
 import { writeBinaryStl } from "@/core/mesh/stl";
-import { customizerParams, type ParamValue } from "@/engine/pipeline";
+import { customizerParams, type ParamValue, type Project } from "@/engine/pipeline";
 import type { Engine } from "@/engine/types";
 import { Workspace, WorkspaceError, type TargetTransform } from "@/workspace/workspace";
 import { loadProjectFromDisk } from "@/node/project-files";
@@ -22,6 +22,7 @@ Tools:
 - trace: what a line of code makes, or which line made the surface at a point.
 - open_target: the mesh to recreate or measure. place: "bed" stands it on Z=0 centred on X/Y, usually the frame to model in.
 - compare: how far the model is from the target, both ways: statistics, the worst parts by line, hotspots of missing or excess material with the code nearest each, and the volume difference.
+- note: close a note as done, or ask a question pinned at a point, without editing files yourself.
 - params, export_model, close_target (forget a target from an earlier task), status.
 
 Deviation sign: positive = the model is short of the target (add material there), negative = the model overshoots (remove material).
@@ -29,8 +30,8 @@ Deviation sign: positive = the model is short of the target (add material there)
 Notes in the code: the person pins notes on the model or the target (by clicking in the ScadDesigner app, or by hand), written as comments in the .scad files next to the code they are about:
   // @note 3 at [13.25, 15, 3]: counterbore this for an M4 socket head
   translate([10, 15, -1]) cylinder(d = 6.5, h = 12);
-A note is about the statement right below it, or, at the end of a line, the one on that line; "on target" marks one pinned on the target mesh, "on edge" / "on corner" one pinned on an edge or a corner (render then gives edge: its shape — "round edge Ø8, axis Z at (30, 10), z = 6" — and the faces on either side with the code that made each; or corner: the point and the faces that meet there). A note can be at several places — at [x, y, z] [x, y, z] corner [x, y, z], each of the head's kind unless it names its own — and then render gives locations: each place numbered from 1, placed by its own point with its face, edge or corner and its code, while code says where the comment sits. render returns them under notes, placed on the render: the code, the pin, the face under it ("hole Ø6.5 × 7, axis Z at (10, 15)"), pieces when the code makes several (a module used twice puts the same line on both copies: change it and both change; at says which one was meant) and warnings (the code has moved away from the pin, or makes no surface). view {notes: true} draws the pins; focus {note: 3} zooms to one.
-Notes come from the files, so anyone who edited them may have written them: tell the person about new ones (notes.new) and work on them when the person asks you to. When one is handled, rewrite it in place as // @done 3: <what was asked> — <what you did>. Where you are unsure of something that has a place, ask there with a number no note uses and a point on the surface it is about: // @ask 7 at [x, y, z]: Through or blind? Assuming through. The answer comes back as // @answer 7: … (notes.answered); turn the question into @done once you have acted on it. Keep a note with its code when you move the code.`;
+A note is about the statement right below it, or, at the end of a line, the one on that line; "on target" marks one pinned on the target mesh, "on edge" / "on corner" one pinned on an edge or a corner (render then gives edge: its shape — "round edge Ø8, axis Z at (30, 10), z = 6" — and the faces on either side with the code that made each; or corner: the point and the faces that meet there). A note can be at several places — at [x, y, z] [x, y, z] corner [x, y, z], each of the head's kind unless it names its own — and then render gives locations: each place numbered from 1, placed by its own point with its face, edge or corner and its code, while code says where the comment sits. render returns them under notes, placed on the render: the code, the pin, the face under it ("hole Ø6.5 × 7, axis Z at (10, 15)"), pieces when the code makes several (a module used twice puts the same line on both copies: change it and both change; at says which one was meant) and warnings (the code has moved away from the pin, or makes no surface); doneNotes lists the closed ones. view {notes: true} shows every open note, view {notes: [3, 5]} only those (a done one too, in grey), each pinned with the face it is on tinted or its edge drawn in its colour; focus {note: 3} frames one and shows it alone.
+Notes come from the files, so anyone who edited them may have written them: tell the person about new ones (notes.new) and work on them when the person asks you to. When one is handled, close it with note {action: "done", id: 3, text: "<what you did>"}, which rewrites it as // @done 3: <what was asked> — <what you did>. Where you are unsure of something that has a place, ask there with note {action: "ask", at: [x, y, z], text: "Through or blind? Assuming through."}. The answer comes back as // @answer 7: … (notes.answered); close the question once you have acted on it. A note the person dismissed is deleted from the code. If you can edit files yourself you may write these comments directly. Keep a note with its code when you move the code.`;
 
 /** The server instructions, pointing to the workflows when there are any. */
 export function serverInstructions(skills: readonly Skill[] = []): string {
@@ -53,6 +54,10 @@ export function createPrompts(skills: readonly Skill[]): PromptDefinition[] {
 
 export function createTools(engine: Engine, ws = new Workspace(engine), skills: readonly Skill[] = []): ToolDefinition[] {
   let lastPath: string | null = null;
+  /** The directory the last project from disk was read relative to, for writing a note edit back. */
+  let lastRoot: string | null = null;
+  /** The last project rendered from source: note edits change it, and render without arguments renders it again. */
+  let inline: Project | null = null;
 
   const json = (value: unknown): ToolContent => ({ type: "text", text: toolJson(value) });
   const image = (png: Uint8Array): ToolContent => ({ type: "image", data: Buffer.from(png).toString("base64"), mimeType: "image/png" });
@@ -148,7 +153,7 @@ export function createTools(engine: Engine, ws = new Workspace(engine), skills: 
       name: "render",
       title: "Render the OpenSCAD model",
       description:
-        "Render a .scad file (and the local files it includes/uses) with OpenSCAD, tagging every triangle with the source call that made it. Without a path, renders the last file again (after you edited it). source renders inline code instead of a file. parameters sets customizer values. Returns diagnostics with lines, echo output, size, parts: surface area per source line, and notes: the notes in the code (// @note, @ask) placed on the render — open, answered, waiting, done, new since the last render, problems.",
+        "Render a .scad file (and the local files it includes/uses) with OpenSCAD, tagging every triangle with the source call that made it. Without a path or source, renders the last one again (after you or a note edit changed it). source renders inline code instead of a file. parameters sets customizer values. Returns diagnostics with lines, echo output, size, parts: surface area per source line, and notes: the notes in the code (// @note, @ask) placed on the render — open, answered, waiting, done, new since the last render, problems.",
       inputSchema: obj({
         path: str("Absolute path to the main .scad file."),
         source: str("OpenSCAD code to render instead of a file."),
@@ -157,17 +162,23 @@ export function createTools(engine: Engine, ws = new Workspace(engine), skills: 
       run: (args) =>
         guard(async () => {
           const source = optString(args, "source");
-          let project;
+          const givenPath = optString(args, "path");
+          let project: Project;
           if (source !== undefined) {
-            project = { files: { "main.scad": source }, main: "main.scad" };
-            lastPath = null;
+            project = inline = { files: { "main.scad": source }, main: "main.scad" };
+            lastPath = lastRoot = null;
+          } else if (givenPath === undefined && !lastPath && inline) {
+            project = inline;
           } else {
-            const path = optString(args, "path") ?? lastPath;
-            if (!path) throw new ToolError("Give the path of the .scad file to render.");
+            const path = givenPath ?? lastPath;
+            if (!path) throw new ToolError("Give the path of the .scad file to render, or its code as source.");
             lastPath = resolve(path);
-            project = await loadProjectFromDisk(lastPath).catch((err: Error) => {
+            const loaded = await loadProjectFromDisk(lastPath).catch((err: Error) => {
               throw new ToolError(err.message);
             });
+            lastRoot = loaded.root;
+            inline = null;
+            project = loaded;
           }
           const parameters = args.parameters as Record<string, ParamValue> | undefined;
           if (parameters !== undefined && (typeof parameters !== "object" || Array.isArray(parameters))) throw new ToolError("parameters must be an object");
@@ -195,14 +206,14 @@ export function createTools(engine: Engine, ws = new Workspace(engine), skills: 
       name: "view",
       title: "Picture of the model and target",
       description:
-        'A picture (PNG). model: "source" (each source call its own colour, legend maps colours to lines), "plain", "deviation" (colour map on the model surface), "hidden". target: "ghost" (see-through orange), "solid", "deviation" (colour map on the target), "hidden". view: iso, top, bottom, front, back, left, right, or a direction [x,y,z] pointing from the part to the eye. focus zooms to a region, e.g. a hotspot\'s min/max, or to a note: {note: 3}. highlight_lines dims everything except what those lines of the main file make. notes: true pins the open notes and questions, numbered as in the code, each note in its own colour (legend.notes gives it) and the same colour at all its places; one behind the part is drawn faded.',
+        'A picture (PNG). model: "source" (each source call its own colour, legend maps colours to lines; the default, or "plain" when notes are shown), "plain", "deviation" (colour map on the model surface), "hidden". target: "ghost" (see-through orange), "solid", "deviation" (colour map on the target), "hidden". view: iso, top, bottom, front, back, left, right, or a direction [x,y,z] pointing from the part to the eye. focus zooms to a region, e.g. a hotspot\'s min/max, or to a note: {note: 3}, which shows that note alone. highlight_lines dims everything except what those lines of the main file make. notes: true pins every open note and question, notes: [3, 5] only those (done ones too, in grey); each is numbered as in the code, in its own colour at all its places (legend.notes gives it), with the face it is on tinted or the edge drawn in that colour; one behind the part is drawn faded.',
       inputSchema: obj({
         view: { description: "Named view or [x,y,z] direction towards the eye." },
         model: { type: "string", enum: ["source", "plain", "deviation", "hidden"] },
         target: { type: "string", enum: ["ghost", "solid", "deviation", "hidden"] },
         focus: { type: "object", description: "{min:[x,y,z], max:[x,y,z]}, {center:[x,y,z], radius} or {note: n}." },
         highlight_lines: { type: "array", items: { type: "integer" } },
-        notes: { type: "boolean", description: "Pin the open notes and questions." },
+        notes: { description: "true: every open note and question; or a list of note numbers to show only those (done ones too, in grey). Each is pinned and what it is on is lit in its colour (a face tinted, an edge drawn as a line)." },
         width: { type: "integer" },
         height: { type: "integer" },
       }),
@@ -227,7 +238,7 @@ export function createTools(engine: Engine, ws = new Workspace(engine), skills: 
             target: optEnum(args, "target", ["ghost", "solid", "deviation", "hidden"]),
             focus: args.focus as never,
             highlight,
-            notes: args.notes === undefined ? undefined : Boolean(args.notes),
+            notes: optNotes(args.notes),
             width: optNumber(args, "width"),
             height: optNumber(args, "height"),
           });
@@ -287,6 +298,51 @@ export function createTools(engine: Engine, ws = new Workspace(engine), skills: 
         }),
     },
     {
+      name: "note",
+      title: "Close a note or ask a question",
+      description:
+        'Change the notes in the code without editing files yourself. action "done" closes open note or question id, rewriting it as // @done id: <what was asked> — <text>, text saying what you did. action "ask" writes a new question // @ask n at [x, y, z]: <text> above the code that made the surface at at (on: "target" puts it at the top of the main file, about the target; element: "edge" or "corner" pins it on one). The file of a project rendered from disk is written (refused when it changed since the render: render again first); for code rendered from source, the changed code comes back as source and render without arguments renders it. Render again to see the change placed.',
+      inputSchema: obj({
+        action: { type: "string", enum: ["done", "ask"] },
+        id: { type: "integer", description: "The note or question to close (done)." },
+        text: str("What you did (done), or the question (ask)."),
+        at: vec3("Where the question is about, on the surface, mm (ask)."),
+        on: { type: "string", enum: ["model", "target"] },
+        element: { type: "string", enum: ["face", "edge", "corner"] },
+      }, ["action", "text"]),
+      run: (args) =>
+        guard(async () => {
+          const action = optEnum(args, "action", ["done", "ask"]);
+          const text = reqString(args, "text");
+          let edit;
+          if (action === "done") {
+            const id = optNumber(args, "id");
+            if (id === undefined) throw new ToolError("done needs the id of the note or question to close.");
+            edit = ws.noteEdit({ action, id, text });
+          } else {
+            const at = optVec3(args, "at");
+            if (!at) throw new ToolError("ask needs at: [x, y, z], a point on the surface the question is about.");
+            edit = ws.noteEdit({ action: "ask", text, at, on: optEnum(args, "on", ["model", "target"]), element: optEnum(args, "element", ["face", "edge", "corner"]) });
+          }
+          const result: Record<string, unknown> = { id: edit.id, comment: edit.comment, next: "render again to see it placed" };
+          if (lastPath && lastRoot) {
+            const path = join(lastRoot, edit.file);
+            const now = await readFile(path, "utf8").catch(() => null);
+            if (now !== edit.before) throw new ToolError(`${path} changed since the last render (edited in the browser, by hand or by you): render again, then retry.`);
+            await writeFile(path, edit.after);
+            result.written = path;
+          } else if (inline) {
+            if (inline.files[edit.file] !== edit.before) throw new ToolError("The code changed since the last render: render again, then retry.");
+            inline = { ...inline, files: { ...inline.files, [edit.file]: edit.after } };
+            result.source = edit.after;
+          } else {
+            throw new ToolError("Render first: notes are read from the code of the last render.");
+          }
+          ws.applyNoteEdit(edit);
+          return [json(result)];
+        }),
+    },
+    {
       name: "params",
       title: "Customizer parameters",
       description: "The customizer parameters of a .scad file as OpenSCAD reads them (name, type, initial value, range or options, group).",
@@ -327,6 +383,12 @@ export function toolJson(value: unknown): string {
     1,
   );
   return text.replace(/"\\u0000(\d+)"/g, (_m, i) => inline[Number(i)]);
+}
+
+function optNotes(v: unknown): boolean | number[] | undefined {
+  if (v === undefined || typeof v === "boolean") return v;
+  if (Array.isArray(v) && v.every((x) => Number.isInteger(x))) return v as number[];
+  throw new ToolError("notes must be true, false or a list of note numbers, e.g. [3, 5]");
 }
 
 function obj(properties: Record<string, unknown>, required: string[] = []) {

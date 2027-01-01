@@ -1,4 +1,4 @@
-// Writing notes into the source: a new note next to the code that made the face clicked (or at the top of the file, for a note on the target), and the edits the notes list makes — done, reopened, answered, removed. Each takes the source the notes were read from and returns the new source; everything else stays as it was, and a new note reads back (notes.ts) as about the code it was written for.
+// Writing notes into the source: a new note next to the code that made the face clicked (or at the top of the file, for a note on the target), the edits the notes list makes — done, reopened, answered, removed — and the agent's: closed with what it did, a question asked at a point. Each takes the source the notes were read from and returns the new source; everything else stays as it was, and a new note reads back (notes.ts) as about the code it was written for.
 
 import type { CallSite } from "./parse";
 import { collectNotes, type Note, type NoteElement, type NoteKind, type NoteLocation, type SourceNote, type Vec3 } from "./notes";
@@ -80,6 +80,17 @@ export function setNoteDone(src: string, note: SourceNote, done: boolean): strin
   if (!kw) return src;
   const from = note.start + kw.index;
   return src.slice(0, from) + (done ? "@done" : "@note") + src.slice(from + kw[0].length);
+}
+
+/** Close a note or a question as done, saying what was done: `// @done 3 at [x, y, z]: <what was asked> — <what was done>`. Its number, places and whether it is on the target stay, and so does where it sits (line or block comment, its indent); a question's answers stay below it. */
+export function closeNote(src: string, note: SourceNote, summary: string): string {
+  const block = src.startsWith("/*", note.start);
+  const lineStart = src.lastIndexOf("\n", note.start - 1) + 1;
+  const indent = /^[ \t]*/.exec(src.slice(lineStart))![0];
+  const said = summary.trim();
+  const text = said ? `${note.text.trim()} — ${said}` : note.text;
+  const comment = formatNote({ kind: "done", id: note.id, onTarget: note.onTarget, element: note.element, locations: note.locations.length ? note.locations : undefined, text }, block, indent);
+  return src.slice(0, note.start) + comment + src.slice(note.end);
 }
 
 /** The person's answer to a question, on the line below it (below the answers it already has), indented like it. */

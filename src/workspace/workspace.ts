@@ -9,13 +9,14 @@ import { SurfaceQuery } from "@/core/analysis/surface";
 import { deviationField } from "@/core/analysis/field";
 import { axisPlane, frameFor, sectionMesh, simplifyToCount, type Section, type SectionFrame, type Vec3 } from "@/core/analysis/section";
 import { sectionToScad } from "@/core/analysis/section-scad";
-import { deviationColor, MODEL_COLOR, noteColor, rgbHex, TARGET_COLOR, tagColor } from "@/core/colormap";
-import { plotLoops, renderLayers, unionBounds, type Layer, type Pin, type ViewName } from "@/core/raster/raster";
-import { meshAdjacency, type MeshAdjacency } from "@/core/analysis/feature";
-import type { MeshTopology } from "@/core/analysis/topology";
+import { deviationColor, MODEL_COLOR, noteColor, rgbHex, TARGET_COLOR, tagColor, type RGB } from "@/core/colormap";
+import { plotLoops, renderLayers, unionBounds, type Layer, type Line, type Pin, type ViewName } from "@/core/raster/raster";
+import { growFace, meshAdjacency, type MeshAdjacency } from "@/core/analysis/feature";
+import { meshTopology, nearestEdge, type MeshTopology } from "@/core/analysis/topology";
 import { describeAt, notePins, placeNote, type NoteModel, type PlaceContext, type PlacedNote } from "@/core/analysis/place-notes";
 import { wallAt } from "@/core/analysis/measure";
-import { collectNotes, type NoteProblem } from "@/core/scad/notes";
+import { collectNotes, type Note, type NoteElement, type NoteProblem } from "@/core/scad/notes";
+import { closeNote, insertNoteAbove, insertTargetNote, nextNoteId } from "@/core/scad/note-edit";
 
 export type { PlacedNote } from "@/core/analysis/place-notes";
 import { encodePng } from "@/core/raster/png";
@@ -64,6 +65,8 @@ export interface NoteReport {
   /** Questions still waiting for an answer, by number. */
   waiting: number[];
   done: number;
+  /** The done ones, by number: closed by the agent (the text says what it did) or by the person. A note the person dismissed is gone from the code. */
+  doneNotes: { id: number; text: string }[];
   /** Open notes and answers not seen in an earlier render. */
   new: number[];
   problems: NoteProblem[];
@@ -82,7 +85,12 @@ export class Workspace {
   tolerance = 0.1;
   /** The notes in the sources of the last render (failed renders included), placed on it. */
   notes: NoteReport | null = null;
+  /** The open notes and questions of the last render, placed on it. */
   private placed: PlacedNote[] = [];
+  /** Every note of the last render, done ones included, placed on it: what view can show on request. */
+  private placedAll: PlacedNote[] = [];
+  /** The sources the notes were read from and the notes themselves, for note edits. */
+  private noteSource: { project: Project; output: RenderOutput; list: Note[]; edited?: boolean } | null = null;
   private seenNotes = new Set<string>();
 
   constructor(readonly engine: Engine) {}
@@ -180,15 +188,18 @@ export class Workspace {
   /** Read the notes in a render's sources and place them on it; null when there are none. */
   private readNotes(project: Project, output: RenderOutput): NoteReport | null {
     const { notes, problems } = collectNotes(project.files, output.trace?.result.parsed);
-    // The agent works on what is open; done notes are only counted.
-    const live = notes.filter((n) => n.kind !== "done");
+    this.noteSource = { project, output, list: notes };
     const model = output.ok && output.mesh && this.model?.output === output ? this.model : null;
-    this.placed = this.withPlaceContext(model, "the render failed", output.traceNote, (ctx) => live.map((n) => placeNote(n, n.owner && output.trace ? output.trace.tagsAt(n.file, n.owner.nameStart) : null, ctx)));
+    // All are placed, so a done one can be shown when asked for; the agent works on the open ones.
+    this.placedAll = this.withPlaceContext(model, "the render failed", output.traceNote, (ctx) => notes.map((n) => placeNote(n, n.owner && output.trace ? output.trace.tagsAt(n.file, n.owner.nameStart) : null, ctx)));
+    this.placed = this.placedAll.filter((n) => n.kind !== "done");
+    const doneNotes = this.placedAll.filter((n) => n.kind === "done").map((n) => ({ id: n.id, text: n.text }));
     const report: NoteReport = {
       open: this.placed.filter((n) => n.kind === "note"),
       answered: this.placed.filter((n) => n.kind === "ask" && n.answer !== undefined),
       waiting: this.placed.filter((n) => n.kind === "ask" && n.answer === undefined).map((n) => n.id),
-      done: notes.length - live.length,
+      done: doneNotes.length,
+      doneNotes,
       new: [],
       problems,
     };
@@ -276,12 +287,15 @@ export class Workspace {
     height?: number;
     focus?: { min: Vec3; max: Vec3 } | { center: Vec3; radius: number } | { note: number };
     highlight?: number[];
-    /** Draw the pins of the open notes and questions. */
-    notes?: boolean;
+    /** Notes to show, pinned and with what each is on lit up in its colour: true for every open note and question, or the numbers of the ones to show (done ones too, in grey). Focusing a note shows it alone unless notes says otherwise. */
+    notes?: boolean | number[];
   }): { image: ToolImage; legend: unknown } {
     const layers: Layer[] = [];
     const legend: Record<string, unknown> = {};
-    const modelMode = opts.model ?? (this.model ? "source" : "hidden");
+    const shown = this.shownNotes(opts.notes, opts.focus);
+    const lit = this.litNotes(shown);
+    // With notes shown the model is grey unless asked otherwise, so their colours stand out from the per-line ones.
+    const modelMode = opts.model ?? (this.model ? (shown.length ? "plain" : "source") : "hidden");
     const targetMode = opts.target ?? (this.target ? (this.model ? "ghost" : "solid") : "hidden");
     const range = this.tolerance * 5;
     const fitList: Bounds[] = [];
@@ -293,7 +307,7 @@ export class Workspace {
       if (modelMode === "deviation") {
         const target = this.requireTarget();
         const field = deviationField(mesh, (target.query ??= new SurfaceQuery(target.mesh)), -1, this.mapEdge(), 250_000);
-        layers.push({ positions: field.positions, indices: field.indices, vertexColors: colorsFor(field.values, this.tolerance, range), edges: true, edgeSource: mesh });
+        layers.push({ positions: field.positions, indices: field.indices, vertexColors: colorsFor(field.values, this.tolerance, range), edges: true, edgeSource: mesh, ...tintFor(lit.model, lit.colors, field.sourceTri) });
       } else {
         const tags = model.output.triTags!;
         const highlight = new Set(opts.highlight ?? []);
@@ -303,7 +317,7 @@ export class Workspace {
           const dim = highlight.size > 0 && !highlight.has(tag);
           tri.set(dim ? [c[0] * 0.35 + 0.6, c[1] * 0.35 + 0.6, c[2] * 0.35 + 0.6] : c, 3 * f);
         });
-        layers.push({ positions: mesh.positions, indices: mesh.indices, triColors: tri, edges: true });
+        layers.push({ positions: mesh.positions, indices: mesh.indices, triColors: tri, edges: true, ...tintFor(lit.model, lit.colors) });
         if (modelMode === "source") {
           legend.model = this.partsOf(model.output)
             .slice(0, 24)
@@ -317,9 +331,9 @@ export class Workspace {
       if (targetMode === "deviation") {
         const model = this.requireModel();
         const field = deviationField(target.mesh, (model.query ??= new SurfaceQuery(model.output.mesh!)), 1, this.mapEdge(), 250_000);
-        layers.push({ positions: field.positions, indices: field.indices, vertexColors: colorsFor(field.values, this.tolerance, range), edges: true, edgeSource: target.mesh });
+        layers.push({ positions: field.positions, indices: field.indices, vertexColors: colorsFor(field.values, this.tolerance, range), edges: true, edgeSource: target.mesh, ...tintFor(lit.target, lit.colors, field.sourceTri) });
       } else {
-        layers.push({ positions: target.mesh.positions, indices: target.mesh.indices, color: TARGET_COLOR, ...(targetMode === "ghost" ? { opacity: 0.32 } : { edges: true }) });
+        layers.push({ positions: target.mesh.positions, indices: target.mesh.indices, color: TARGET_COLOR, ...(targetMode === "ghost" ? { opacity: 0.32 } : { edges: true }), ...tintFor(lit.target, lit.colors) });
         legend.target = targetMode === "ghost" ? "orange, see-through" : "orange";
       }
     }
@@ -335,9 +349,9 @@ export class Workspace {
     let focus = opts.focus;
     if (focus && "note" in focus) {
       const id = focus.note;
-      const note = this.placed.find((n) => n.id === id);
+      const note = this.placedAll.find((n) => n.id === id);
       const pins = note ? notePins(note) : [];
-      if (!note || pins.length === 0) throw new WorkspaceError(note ? `Note ${id} has no pin to focus on${note.warning ? `: ${note.warning}` : "."}` : `There is no open note ${id}.`);
+      if (!note || pins.length === 0) throw new WorkspaceError(note ? `Note ${id} has no pin to focus on${note.warning ? `: ${note.warning}` : "."}` : `There is no note ${id}.`);
       // The face under the pin and the pin, with some room round them; around the pin alone where there is no distinct face.
       const face = note.surface && !(note.surface.kind === "freeform" && !note.surface.distinct) ? note.surface : null;
       if (pins.length > 1) {
@@ -356,12 +370,13 @@ export class Workspace {
       }
     }
     const pins: Pin[] = [];
-    if (opts.notes) {
-      // Each note in its own colour, the same at all its places.
-      for (const n of this.placed) for (const p of notePins(n)) pins.push({ at: p.pin, label: String(n.id), color: noteColor(n.id) });
-      legend.notes = this.placed.map((n) => {
+    if (shown.length) {
+      // Each note in its own colour, the same at all its places; done ones in grey.
+      for (const n of shown) for (const p of notePins(n)) pins.push({ at: p.pin, label: String(n.id), color: colorOfNote(n) });
+      legend.notes = shown.map((n) => {
         const count = notePins(n).length;
-        return { id: n.id, pin: count ? rgbHex(noteColor(n.id)) : "not placed", ...(count > 1 ? { pins: count } : {}), kind: n.kind, text: n.text };
+        const what = lit.what.get(n.id);
+        return { id: n.id, pin: count ? rgbHex(colorOfNote(n)) : "not placed", ...(count > 1 ? { pins: count } : {}), ...(what?.length ? { lit: what } : {}), kind: n.kind, text: n.text };
       });
     }
     if (focus && "center" in focus) {
@@ -373,7 +388,7 @@ export class Workspace {
     }
     const width = clampInt(opts.width ?? 900, 64, 2000);
     const height = clampInt(opts.height ?? 700, 64, 2000);
-    const img = renderLayers(layers, { view: opts.view ?? "iso", width, height, fit, pins });
+    const img = renderLayers(layers, { view: opts.view ?? "iso", width, height, fit, pins, lines: lit.lines });
     return { image: { png: encodePng(img.width, img.height, img.rgba), width, height }, legend };
   }
 
@@ -469,6 +484,115 @@ export class Workspace {
     };
   }
 
+  /** The notes a picture shows: every open one for true, the ones numbered for a list (done ones too), or the one focused on. */
+  private shownNotes(notes: boolean | number[] | undefined, focus: { note: number } | object | undefined): PlacedNote[] {
+    if (notes === true) return this.placed;
+    if (Array.isArray(notes)) {
+      const missing = notes.filter((id) => !this.placedAll.some((n) => n.id === id));
+      if (missing.length) throw new WorkspaceError(`There is no note ${missing.join(", ")}. Notes: ${this.placedAll.map((n) => n.id).join(", ") || "none"}.`);
+      return this.placedAll.filter((n) => notes.includes(n.id));
+    }
+    if (notes === undefined && focus && "note" in focus) return this.placedAll.filter((n) => n.id === focus.note);
+    return [];
+  }
+
+  /** What the shown notes are on, lit up as the browser does: a face as a tint over its triangles, an edge as a line; a corner has its pin. */
+  private litNotes(shown: PlacedNote[]): { model: Uint8Array | null; target: Uint8Array | null; colors: RGB[]; lines: Line[]; what: Map<number, string[]> } {
+    const out = { model: null as Uint8Array | null, target: null as Uint8Array | null, colors: [] as RGB[], lines: [] as Line[], what: new Map<number, string[]>() };
+    for (const n of shown) {
+      const onTarget = n.on === "target";
+      const geom = onTarget ? this.target : this.model?.output.mesh ? this.model : null;
+      if (!geom) continue;
+      const mesh = onTarget ? this.target!.mesh : this.model!.output.mesh!;
+      const tags = onTarget ? null : this.model!.output.triTags!;
+      const color = colorOfNote(n);
+      out.colors.push(color);
+      const index = out.colors.length;
+      const places = n.locations ? n.locations.map((l) => ({ pin: l.pin, element: l.element ?? "face" })) : [{ pin: n.pin, element: n.element ?? "face" }];
+      const what: string[] = [];
+      out.what.set(n.id, what);
+      for (const { pin, element } of places) {
+        if (!pin) continue;
+        const adj = (geom.adjacency ??= meshAdjacency(mesh));
+        if (element === "edge") {
+          const topo = (geom.topology ??= meshTopology(mesh, adj));
+          const hit = topo.crisp ? nearestEdge(mesh, topo, pin) : null;
+          if (hit) out.lines.push({ points: topo.edges[hit.edge].verts.map((v) => [mesh.positions[3 * v], mesh.positions[3 * v + 1], mesh.positions[3 * v + 2]] as Vec3), color });
+          what.push(hit ? "edge" : "pin");
+          continue;
+        }
+        if (element === "corner") {
+          what.push("corner");
+          continue;
+        }
+        const hit = (geom.query ??= new SurfaceQuery(mesh)).closest(...pin);
+        if (!hit) continue;
+        const tris = growFace(adj, hit.tri, tags ? { within: (t) => tags[t] === tags[hit.tri] } : {});
+        // A face that runs over most of the part (a scan, a part rounded all over) is no place: the pin says where.
+        let area = 0, total = 0;
+        for (const f of tris) area += adj.areas[f];
+        for (const a of adj.areas) total += a;
+        if (area > 0.5 * total) {
+          what.push("pin");
+          continue;
+        }
+        const mask = onTarget ? (out.target ??= new Uint8Array(adj.areas.length)) : (out.model ??= new Uint8Array(adj.areas.length));
+        for (const f of tris) mask[f] = index;
+        what.push("face");
+      }
+    }
+    return out;
+  }
+
+  /** A change to the notes in the code, as the new text of the file it is in — nothing is written here. done closes an open note or question, adding what was done; ask puts a new question (with the next free number) above the code that made the surface at a point, or at the top of the main file for one on the target. */
+  noteEdit(opts: { action: "done"; id: number; text: string } | { action: "ask"; text: string; at: Vec3; on?: "model" | "target"; element?: NoteElement }): { file: string; before: string; after: string; id: number; comment: string } {
+    const src = this.noteSource;
+    if (!src) throw new WorkspaceError("Render first: notes are read from the code of the last render.");
+    if (!opts.text.trim()) throw new WorkspaceError(opts.action === "done" ? "Say what you did (text)." : "Write the question (text).");
+    const files = src.project.files;
+    if (opts.action === "done") {
+      const note = src.list.find((n) => n.pin === opts.id && n.kind !== "done");
+      if (!note) {
+        const open = src.list.filter((n) => n.kind === "note" || n.kind === "ask").map((n) => n.pin);
+        throw new WorkspaceError(`There is no open note or question ${opts.id}. Open: ${open.join(", ") || "none"}.`);
+      }
+      const before = files[note.file];
+      const after = closeNote(before, note, opts.text);
+      // Only the comment's range changed: its new end is the old one moved by the change in length.
+      return { file: note.file, before, after, id: opts.id, comment: after.slice(note.start, note.end + after.length - before.length) };
+    }
+    if (src.edited) throw new WorkspaceError("The code changed since the last render (a note edit): render again before asking, so the question goes above the right code.");
+    const id = nextNoteId(files);
+    const at = roundVec(opts.at, 2) as Vec3;
+    const fields = { kind: "ask" as const, id, locations: [{ element: opts.element ?? ("face" as NoteElement), at }], text: opts.text };
+    const onTarget = (opts.on ?? "model") === "target";
+    let file: string, result: { src: string; start: number };
+    if (onTarget) {
+      if (!this.target) throw new WorkspaceError("No target is open to ask about.");
+      file = src.project.main;
+      result = insertTargetNote(files[file], fields);
+    } else {
+      const output = src.output;
+      if (!output.ok || !output.mesh) throw new WorkspaceError("The last render failed: a question is written next to the code that made the surface, so render first.");
+      const hit = (this.model!.query ??= new SurfaceQuery(output.mesh)).closest(...opts.at);
+      const tag = hit ? output.triTags![hit.tri] : 0;
+      const site = tag ? output.tags[tag - 1] : undefined;
+      const call = site ? output.trace?.result.parsed[site.file]?.calls.find((c) => c.nameStart === site.nameStart) : undefined;
+      if (!site || !call) throw new WorkspaceError(output.traceNote ?? "The surface there cannot be traced to a line of code, so there is nowhere to write the question.");
+      file = site.file;
+      result = insertNoteAbove(files[file], call, fields);
+    }
+    const lineEnd = result.src.indexOf("\n", result.start);
+    return { file, before: files[file], after: result.src, id, comment: result.src.slice(result.start, lineEnd < 0 ? undefined : lineEnd) };
+  }
+
+  /** Take an edit noteEdit made, once it is written: the notes are read again from the new text, so another one can be closed before the next render. */
+  applyNoteEdit(edit: { file: string; after: string }) {
+    if (!this.noteSource) return;
+    const files = { ...this.noteSource.project.files, [edit.file]: edit.after };
+    this.noteSource = { ...this.noteSource, project: { ...this.noteSource.project, files }, list: collectNotes(files).notes, edited: true };
+  }
+
   /** What is at a point of the model or the target: the face there as a shape (or the nearest edge or corner), the code that made it, and on a face the material behind it and the empty space in front of it. */
   inspect(opts: { point: Vec3; on?: "model" | "target"; element?: "face" | "edge" | "corner" }) {
     const on = opts.on ?? (this.model?.output.mesh ? "model" : "target");
@@ -537,6 +661,18 @@ function extent(points: [number, number][]): { min: number[]; max: number[] } {
 
 function clampInt(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, Math.round(v)));
+}
+
+const DONE_GREY: RGB = [0.62, 0.64, 0.68];
+
+function colorOfNote(n: PlacedNote): RGB {
+  return n.kind === "done" ? DONE_GREY : noteColor(n.id);
+}
+
+/** A layer's tint from a per-triangle mask of the mesh, mapped onto a refined colour-map mesh by `sourceTri` when given. */
+function tintFor(mask: Uint8Array | null, colors: RGB[], sourceTri?: Uint32Array): Pick<Layer, "tint"> {
+  if (!mask) return {};
+  return { tint: { tris: sourceTri ? Uint8Array.from(sourceTri, (f) => mask[f]) : mask, colors } };
 }
 
 /** A warning when the model and the target hardly overlap: then every number compare gives is about placement, not shape. */

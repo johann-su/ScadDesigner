@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NativeEngine } from "@/node/native-engine";
@@ -347,7 +347,7 @@ test("the workflows reach the model as the guide tool and the person as prompts,
   assert.match(String(init.instructions), /guide \{topic\}.*recreate-mesh/);
   assert.deepEqual((init.capabilities as { prompts: object }).prompts, { listChanged: false });
   const prompts = (await rpc("prompts/list")).prompts as { name: string }[];
-  assert.deepEqual(prompts.map((p) => p.name), ["design-part", "inspect-part", "recreate-mesh"]);
+  assert.deepEqual(prompts.map((p) => p.name), ["design-part", "inspect-part", "recreate-mesh", "work-on-notes"]);
   const got = (await rpc("prompts/get", { name: "inspect-part", arguments: { task: "how thick is the floor of box.stl?" } })) as { messages: { content: { text: string } }[] };
   assert.match(got.messages[0].content.text, /Task: how thick is the floor of box\.stl\?\n\n# Inspect, measure and compare parts/);
   const topic = (await rpc("tools/call", { name: "guide", arguments: { topic: "design-part" } })) as { content: { text: string }[] };
@@ -365,4 +365,78 @@ test("close_target forgets a target left from an earlier task: pictures show the
   assert.match(data(await tool("close_target")).closed, /target\.stl$/);
   assert.equal(data(await tool("view", {})).legend.target, undefined);
   assert.equal(data(await tool("status")).target, null);
+});
+
+test("view shows only the notes asked for, lights what each is on, and shows a done one in grey when asked for", { skip, timeout: 120_000 }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scad-designer-test-"));
+  const scad = join(dir, "part.scad");
+  await writeFile(scad, NOTED);
+  const { tool, data } = session();
+  data(await tool("open_target", { path: await targetFile(dir) }));
+  data(await tool("render", { path: scad }));
+  type Shown = { id: number; kind: string; pin: string; lit?: string[] };
+  const shown = async (args: object) => (data(await tool("view", args)).legend.notes ?? []) as Shown[];
+
+  assert.deepEqual((await shown({ notes: true })).map((n) => n.id).sort((a, b) => a - b), [1, 2, 4, 6, 7]);
+  const one = await shown({ notes: [1] });
+  assert.deepEqual(one.map((n) => [n.id, n.lit]), [[1, ["face"]]]);
+  // Focusing a note shows it alone; a done one only when asked for, in grey.
+  assert.deepEqual((await shown({ focus: { note: 6 } })).map((n) => n.id), [6]);
+  assert.deepEqual((await shown({ notes: [5, 1] })).map((n) => [n.id, n.kind, n.pin]), [[1, "note", "#e69f00"], [5, "done", "not placed"]]);
+  assert.deepEqual(await shown({}), []);
+  // Closed, note 1 is still where it was, and shown in grey when asked for.
+  data(await tool("note", { action: "done", id: 1, text: "counterbored" }));
+  data(await tool("render", {}));
+  assert.ok(!(await shown({ notes: true })).some((n) => n.id === 1));
+  assert.deepEqual((await shown({ notes: [1] })).map((n) => [n.kind, n.pin, n.lit]), [["done", "#9ea3ad", ["face"]]]);
+  const missing = await tool("view", { notes: [99] }).catch((e: Error) => e);
+  assert.match(String((missing as Error).message ?? missing), /no note 99/);
+});
+
+test("an edge note is lit as its edge", { skip, timeout: 120_000 }, async () => {
+  const { tool, data } = session();
+  data(await tool("render", { source: "// @note 3 on edge at [20, 0, 10]: chamfer this\ncube([40, 20, 10]);\n" }));
+  assert.deepEqual(data(await tool("view", { notes: [3] })).legend.notes.map((n: { lit: string[] }) => n.lit), [["edge"]]);
+});
+
+test("note closes notes in the file and asks a question above the code at a point; a file changed meanwhile is refused", { skip, timeout: 120_000 }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scad-designer-test-"));
+  const scad = join(dir, "part.scad");
+  await writeFile(scad, NOTED);
+  const { tool, data } = session();
+  data(await tool("render", { path: scad }));
+
+  const closed = data(await tool("note", { action: "done", id: 1, text: "counterbored Ø8.4 × 4 deep" }));
+  assert.equal(closed.written, scad);
+  assert.equal(closed.comment, "// @done 1 at [34, 10, 3]: make this a counterbore for M4 — counterbored Ø8.4 × 4 deep");
+  // Another one before the next render: the notes are read again from the new text.
+  data(await tool("note", { action: "done", id: 2, text: "countersunk only at x = 30" }));
+  const file = await readFile(scad, "utf8");
+  assert.ok(file.includes("  // @done 2 at [31.5, -10, 2]: only this copy gets a countersink — countersunk only at x = 30\n  translate([x, -10, -1])"));
+  // A question needs a fresh render, so it lands above the right code.
+  const early = await tool("note", { action: "ask", text: "x", at: [20, 5, 6] }).catch((e: Error) => e);
+  assert.match(String((early as Error).message), /render again/);
+
+  let notes = data(await tool("render", {})).notes;
+  assert.deepEqual([notes.done, notes.open.map((n: { id: number }) => n.id).sort()], [3, [6, 7]]);
+  const asked = data(await tool("note", { action: "ask", text: "Plate 6 or 8 thick?", at: [20, 5, 6] }));
+  notes = data(await tool("render", {})).notes;
+  const q = (await readFile(scad, "utf8")).split("\n");
+  const at = q.findIndex((l: string) => l.includes(`@ask ${asked.id} at [20, 5, 6]: Plate 6 or 8 thick?`));
+  assert.ok(at >= 0 && q[at + 1].trim().startsWith("cube([40, 20, plate])"), q.slice(at, at + 2).join("\n"));
+  assert.deepEqual(notes.waiting, [asked.id]);
+
+  // Someone edits the file: the next edit is refused until a render reads it again.
+  await writeFile(scad, (await readFile(scad, "utf8")) + "// edited by hand\n");
+  const refused = await tool("note", { action: "done", id: 6, text: "kept" }).catch((e: Error) => e);
+  assert.match(String((refused as Error).message), /changed since the last render/);
+});
+
+test("on code rendered from source, note hands back the changed code and render without arguments renders it", { skip, timeout: 120_000 }, async () => {
+  const { tool, data } = session();
+  data(await tool("render", { source: NOTED }));
+  const closed = data(await tool("note", { action: "done", id: 7, text: "rounded R2" }));
+  assert.equal(closed.written, undefined);
+  assert.match(closed.source, /cube\(\[6, 20, 14\]\); \/\/ @done: round the top edge of this wall — rounded R2/);
+  assert.equal(data(await tool("render", {})).notes.done, 2);
 });

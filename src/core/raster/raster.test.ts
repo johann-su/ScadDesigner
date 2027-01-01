@@ -35,3 +35,30 @@ test("a pin's number is written on its disc", () => {
   // Light text on a dark-enough red disc: more digits, more white pixels inside it.
   assert.ok(count(eighty, [1, 1, 1], 0.05) > count(one, [1, 1, 1], 0.05));
 });
+
+test("tinted triangles take the tint's colour, the rest keep theirs", () => {
+  const tris = new Uint8Array(part.indices.length / 3);
+  // The top face: the two triangles facing +Z.
+  for (let f = 0; f < tris.length; f++) {
+    const zs = [0, 1, 2].map((k) => part.positions[3 * part.indices[3 * f + k] + 2]);
+    if (zs.every((z) => z === 10)) tris[f] = 1;
+  }
+  assert.equal(tris.reduce((a, b) => a + b, 0), 2);
+  const plain = renderLayers([{ positions: part.positions, indices: part.indices, color: [0.78, 0.79, 0.82] }], { view: "top", width: 100, height: 100 }).rgba;
+  const lit = renderLayers([{ positions: part.positions, indices: part.indices, color: [0.78, 0.79, 0.82], tint: { tris, colors: [RED] } }], { view: "top", width: 100, height: 100 }).rgba;
+  const reddish = (rgba: Uint8ClampedArray) => countWhere(rgba, (r, g, b) => r - g > 0.3 && r - b > 0.3);
+  assert.equal(reddish(plain), 0);
+  assert.ok(reddish(lit) > 5000, `${reddish(lit)} reddish pixels`);
+  // From below, the top face is out of sight: nothing of the tint shows.
+  assert.equal(reddish(renderLayers([{ positions: part.positions, indices: part.indices, color: [0.78, 0.79, 0.82], tint: { tris, colors: [RED] } }], { view: "bottom", width: 100, height: 100 }).rgba), 0);
+});
+
+test("a line along a visible edge is drawn in its colour; one behind the part only faded", () => {
+  const layer = [{ positions: part.positions, indices: part.indices, color: [0.78, 0.79, 0.82] as [number, number, number] }];
+  const onTop = renderLayers(layer, { view: "iso", width: 200, height: 200, lines: [{ points: [[0, 0, 10], [20, 0, 10]], color: RED }] }).rgba;
+  assert.ok(count(onTop, RED) > 40, `${count(onTop, RED)} red pixels`);
+  // Most of the back bottom edge, seen from the front above, is behind the part (its far end is on the outline, so it stops short).
+  const behind = renderLayers(layer, { view: "iso", width: 200, height: 200, lines: [{ points: [[2, 20, 0], [12, 20, 0]], color: RED }] }).rgba;
+  assert.equal(count(behind, RED), 0);
+  assert.ok(countWhere(behind, (r, g) => r - g > 0.15) > 20, "faded line drawn");
+});
