@@ -79,14 +79,22 @@ While a catalog is connected, **Save** in the file controls still writes to your
 
 ### MCP: an agent working in ScadDesigner
 
+An agent in an app on your computer connects through ScadDesigner's MCP server, which that app starts and which runs on your computer too. Add it to the app, with the address you open ScadDesigner at when it isn't served from this computer:
+
 ```sh
-claude mcp add scad-designer -- npx tsx /path/to/ScadDesigner/src/node/mcp/main.ts   # Claude Code
-codex mcp add scad-designer -- npx tsx /path/to/ScadDesigner/src/node/mcp/main.ts    # Codex
+claude mcp add scad-designer -e SCAD_DESIGNER_ORIGINS=https://scad.example.com -- npx tsx /path/to/ScadDesigner/src/node/mcp/main.ts   # Claude Code
+codex mcp add scad-designer --env SCAD_DESIGNER_ORIGINS=https://scad.example.com -- npx tsx /path/to/ScadDesigner/src/node/mcp/main.ts   # Codex
 ```
 
-For Claude Desktop, add the same command under `mcpServers` in its config. The server runs on your machine while the agent's app is open, and everything stays on it:
+For Claude Desktop, add it under `mcpServers` in `claude_desktop_config.json`:
 
-- **With ScadDesigner open in a browser on the same machine**, press **Connect agent** in the top bar. The agent's tools then run in that tab, on what you see: its renders show in your viewport, its edits land in your editor (and on disk for a linked file), and it sees the target you opened and the notes you pinned. The tab finds the server at `127.0.0.1:7318` (`SCAD_DESIGNER_AGENT_PORT` changes it) and reconnects by itself next time; the chip in the top bar shows what the agent is doing, and a click disconnects. The server takes connections from pages on this machine only; to use a ScadDesigner served elsewhere on your network, list its address in `SCAD_DESIGNER_ORIGINS`. Files the agent names by path (a mesh to open, an STL to export) are read and written by the server, only for the call that names them.
+```json
+{ "mcpServers": { "scad-designer": { "command": "npx", "args": ["tsx", "/path/to/ScadDesigner/src/node/mcp/main.ts"], "env": { "SCAD_DESIGNER_ORIGINS": "https://scad.example.com" } } } }
+```
+
+Any app that runs MCP servers on your computer works the same way (LM Studio, Cursor, …). Apps that reach MCP servers from the provider's cloud — claude.ai in the browser, ChatGPT's connectors — can't connect: nothing here is reachable from outside, and ScadDesigner itself stays a static site.
+
+- **With ScadDesigner open in a browser**, press **Connect agent** in the top bar, then **Connect**. The tab talks to the server directly at `127.0.0.1:7318` (`SCAD_DESIGNER_AGENT_PORT` changes it), wherever the app is served from, so nothing goes through the site. The agent's tools then run in that tab, on what you see: its renders show in your viewport, its edits land in your editor (and on disk for a linked file), and it sees the target you opened and the notes you pinned. The chip in the top bar shows what the agent is doing; the tab reconnects by itself, including after you fix the server's settings. The server lets in pages from this computer and from the addresses in `SCAD_DESIGNER_ORIGINS` only, and the panel shows the exact setting for the page you're on. Chrome may ask once whether the page may reach apps on this device; Safari may not allow it from an `https` page. Files the agent names by path (a mesh to open, an STL to export) are read and written by the server, only for the call that names them; `open_target` also takes a url.
 - **Without a tab**, the tools run headless, with the native OpenSCAD on the machine (`OPENSCAD_BIN`, or `openscad` on the `PATH`) and the bundled BOSL2 (run `npm run fetch:openscad` once; `status` lists it under the engine's libraries).
 
 `status` says which. The agent edits `.scad` files with its own file tools or with `read_file`/`edit_file`, and uses these:

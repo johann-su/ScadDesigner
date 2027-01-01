@@ -84,13 +84,16 @@ export interface NoteDraft {
   id: number;
 }
 
-/** The connection to the local MCP server of an agent (agent-bridge.ts): its tool calls run in this tab. */
+/** The connection to the MCP server of an agent on this computer (agent-bridge.ts): its tool calls run in this tab. */
 export interface AgentState {
   status: "off" | "connecting" | "connected";
   /** The tool the agent is running now. */
   tool: string | null;
   message: string | null;
+  /** The local agent's port. */
   port: number;
+  /** The connection panel is open. */
+  panel: boolean;
 }
 
 export interface State {
@@ -215,7 +218,7 @@ export const useApp = create<State>(() => ({
   section: null,
   sectionResult: null,
   catalog: null,
-  agent: { status: "off", tool: null, message: null, port: 7318 },
+  agent: { status: "off", tool: null, message: null, port: 7318, panel: false },
   notes: null,
   noteMode: false,
   draft: null,

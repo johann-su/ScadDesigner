@@ -1,6 +1,6 @@
-// The browser end of the bridge to an agent: this tab connects to the agent's MCP server on this machine (src/node/mcp/bridge.ts) and runs its tool calls here (agent-tools.ts, loaded on connecting, so a tab that never connects doesn't download them). Paths the agent gives (render { path }, open_target, export_model) are read and written by the server, which allows only the path of the call being run.
+// The browser end of the bridge to an agent: this tab connects to the MCP server of an agent on this computer (src/node/mcp/bridge.ts, 127.0.0.1) — Claude Desktop, Claude Code, Codex… — and runs its tool calls here (agent-tools.ts, loaded on connecting, so a tab that never connects doesn't download them). The tab talks to that server directly, wherever the app itself is served from, so nothing passes through the site. Paths the agent names (render { path }, open_target, export_model) are read and written by the server, which allows only the path of the call being run.
 
-import { useApp } from "./store";
+import { useApp, type AgentState } from "./store";
 import { SessionError } from "@/workspace/mcp/host";
 
 const get = useApp.getState;
@@ -8,6 +8,7 @@ const set = useApp.setState;
 const STORED = "scad-designer.agent";
 
 let source: EventSource | null = null;
+let retry: ReturnType<typeof setTimeout> | null = null;
 let base = "";
 let currentKey: string | null = null;
 let queue = Promise.resolve();
@@ -22,7 +23,7 @@ async function fileOp(op: "read" | "write" | "project", path: string, base64?: s
 
 const loadTools = () => (tools ??= import("./agent-tools").then((m) => m.createTabTools(fileOp)));
 
-function setAgent(patch: Partial<ReturnType<typeof get>["agent"]>) {
+function setAgent(patch: Partial<AgentState>) {
   set({ agent: { ...get().agent, ...patch } });
 }
 
@@ -45,12 +46,13 @@ async function run(call: { key: string; request: { id?: unknown; params?: { name
   }
 }
 
-/** Connect to the agent's MCP server on this machine; remembered, so the tab connects again when reopened. */
-export function connectAgent(port = get().agent.port) {
+/** Connect to the agent's MCP server on this computer; remembered, so the tab connects again when reopened. */
+export function connectAgent(port = get().agent.port, retrying = false) {
+  const message = get().agent.message;
   disconnectAgent(false);
   localStorage.setItem(STORED, String(port));
   base = `http://127.0.0.1:${port}`;
-  setAgent({ status: "connecting", port, message: `Looking for the agent's ScadDesigner MCP server at 127.0.0.1:${port}: it runs while the agent's app (Claude Code, Claude Desktop…) has it added.` });
+  setAgent({ status: "connecting", port, message: retrying ? message : `Looking for the agent's ScadDesigner MCP server at 127.0.0.1:${port}: it runs while the agent's app has it added.` });
   void loadTools();
   const es = new EventSource(`${base}/agent`);
   source = es;
@@ -63,17 +65,29 @@ export function connectAgent(port = get().agent.port) {
     disconnectAgent(false);
     setAgent({ message: "Another ScadDesigner tab connected to the agent." });
   });
-  // The browser retries on its own; until it gets through, say what it is waiting for.
   es.onerror = () => {
-    if (source === es && get().agent.status === "connected") setAgent({ status: "connecting", message: "Lost the agent's server; reconnecting…" });
+    if (source !== es) return;
+    if (get().agent.status === "connected") setAgent({ status: "connecting", message: "Lost the agent's server; reconnecting…" });
+    // The browser retries after a network error on its own, but not after a refusal (this page not let in): try again from the start, so fixing the server's settings is enough.
+    if (es.readyState === EventSource.CLOSED) {
+      const local = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+      setAgent({ status: "connecting", message: `Can't reach the agent's ScadDesigner MCP server at 127.0.0.1:${port}${local ? "" : `, or it doesn't let this page in (add SCAD_DESIGNER_ORIGINS=${location.origin} to it)`}. Trying again…` });
+      retry = setTimeout(() => source === es && connectAgent(port, true), 3000);
+    }
   };
 }
 
 export function disconnectAgent(forget = true) {
+  if (retry) clearTimeout(retry);
+  retry = null;
   source?.close();
   source = null;
   if (forget) localStorage.removeItem(STORED);
   setAgent({ status: "off", tool: null, message: null });
+}
+
+export function showAgentPanel(open: boolean) {
+  setAgent({ panel: open });
 }
 
 /** On load: connect again if this tab was connected last time. */

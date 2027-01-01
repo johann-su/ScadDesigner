@@ -2,9 +2,9 @@
 //
 //   claude mcp add scad-designer -- npx tsx /path/to/ScadDesigner/src/node/mcp/main.ts
 //
-// With a ScadDesigner tab connected (the person opens the app on this machine and presses Connect agent), the tools run in that tab, on what the person sees (bridge.ts); without one they run here, headless, with the native OpenSCAD (OPENSCAD_BIN, or `openscad` on the PATH; a 2025+ build with the Manifold backend — source tags need its per-triangle colours). stdout carries only protocol messages; everything else goes to stderr.
+// With a ScadDesigner tab connected (the person opens the app in a browser on this machine — served here or from its site — and connects it to an agent on this computer), the tools run in that tab, on what the person sees, and nothing passes through the site (bridge.ts); without one they run here, headless, with the native OpenSCAD (OPENSCAD_BIN, or `openscad` on the PATH; a 2025+ build with the Manifold backend — source tags need its per-triangle colours). stdout carries only protocol messages; everything else goes to stderr.
 //
-// SCAD_DESIGNER_AGENT_PORT sets the bridge's port (default 7318); SCAD_DESIGNER_ORIGINS lists, comma-separated, addresses other than localhost the app may connect from (a ScadDesigner served on your network).
+// SCAD_DESIGNER_AGENT_PORT sets the bridge's port (default 7318); SCAD_DESIGNER_ORIGINS lists, comma-separated, the addresses other than this machine the app may connect from: where ScadDesigner is hosted, e.g. https://scad.example.com. (Agents in Claude, ChatGPT or Open WebUI connect to the hosted app's own endpoint instead: src/node/mcp/hub.ts.)
 
 import { createInterface } from "node:readline";
 import { NativeEngine } from "@/node/native-engine";
@@ -27,14 +27,14 @@ const host = nodeHost({
   where: () =>
     `headless, with this machine's OpenSCAD. ${
       bridgeState === "listening"
-        ? `No ScadDesigner tab is connected: when the person opens ScadDesigner in a browser on this machine and presses Connect agent, the tools work in that tab instead, on what they see (it finds this server at 127.0.0.1:${bridge.port}).`
+        ? `No ScadDesigner tab is connected: when the person opens ScadDesigner in a browser on this machine and connects it to an agent on this computer (Connect agent), the tools work in that tab instead, on what they see (it finds this server at 127.0.0.1:${bridge.port}; an app served from elsewhere must be listed in SCAD_DESIGNER_ORIGINS).`
         : `The browser bridge is off: ${bridgeState}.`
     }`,
 });
 const bridge = new TabBridge({ port, origins: (process.env.SCAD_DESIGNER_ORIGINS ?? "").split(",").map((o) => o.trim()).filter(Boolean), files: { read: host.readFile, write: host.writeFile, loadProject: host.loadProject }, version: VERSION, log });
 
 const handle = createHandler(
-  { name: "scad-designer", version: VERSION, instructions: serverInstructions(skills) },
+  { name: "scad-designer", version: VERSION, instructions: serverInstructions(skills, { localTab: true }) },
   createTools(engine, new Workspace(engine), skills, host),
   (err) => log((err as Error)?.stack ?? String(err)),
   createPrompts(skills),

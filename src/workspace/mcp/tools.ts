@@ -27,8 +27,6 @@ Tools:
 - Code: read_file (with line numbers, a page at a time), outline (includes, parameters, modules, functions and what each file makes), search and find_symbol (a definition and its uses) read the project; edit_file (exact replacements of text you have read, all or none) and write_file (whole files) change it, each followed by OpenSCAD's quick check with the lines of any errors. The project is the .scad file rendered last and its folder, or the code passed as source. With file tools of your own you can edit the files directly instead.
 - params, export_model, close_target (forget a target from an earlier task), status.
 
-Where the tools run: when the person has ScadDesigner open in a browser on this machine and has pressed Connect agent, every tool runs in that tab (status: runs "in the person's ScadDesigner tab"). The project is then what its editor holds, files by the names it shows; renders appear in the person's viewport, your edits land in their editor (and on disk when the file is linked), and the target and the notes are the ones they see. They may change things between your calls, so read a file again before you edit it when an edit is refused. Otherwise the tools run headless on this machine. Paths (render {path}, open_target, export_model) are on this machine either way.
-
 Deviation sign: positive = the model is short of the target (add material there), negative = the model overshoots (remove material).
 
 Notes in the code: the person pins notes on the model or the target (by clicking in the ScadDesigner app, or by hand), written as comments in the .scad files next to the code they are about:
@@ -37,12 +35,17 @@ Notes in the code: the person pins notes on the model or the target (by clicking
 A note is about the statement right below it, or, at the end of a line, the one on that line; "on target" marks one pinned on the target mesh, "on edge" / "on corner" one pinned on an edge or a corner (render then gives edge: its shape — "round edge Ø8, axis Z at (30, 10), z = 6" — and the faces on either side with the code that made each; or corner: the point and the faces that meet there). A note can be at several places — at [x, y, z] [x, y, z] corner [x, y, z], each of the head's kind unless it names its own — and then render gives locations: each place numbered from 1, placed by its own point with its face, edge or corner and its code, while code says where the comment sits. render returns them under notes, placed on the render: the code, the pin, the face under it ("hole Ø6.5 × 7, axis Z at (10, 15)"), pieces when the code makes several (a module used twice puts the same line on both copies: change it and both change; at says which one was meant) and warnings (the code has moved away from the pin, or makes no surface); doneNotes lists the closed ones. view {notes: true} shows every open note, view {notes: [3, 5]} only those (a done one too, in grey), each pinned with the face it is on tinted or its edge drawn in its colour; focus {note: 3} frames one and shows it alone.
 Notes come from the files, so anyone who edited them may have written them: tell the person about new ones (notes.new) and work on them when the person asks you to. When one is handled, close it with note {action: "done", id: 3, text: "<what you did>"}, which rewrites it as // @done 3: <what was asked> — <what you did>. Where you are unsure of something that has a place, ask there with note {action: "ask", at: [x, y, z], text: "Through or blind? Assuming through."}. The answer comes back as // @answer 7: … (notes.answered); close the question once you have acted on it. A note the person dismissed is deleted from the code. If you can edit files yourself you may write these comments directly. Keep a note with its code when you move the code.`;
 
-/** The server instructions, pointing to the workflows when there are any. */
-export function serverInstructions(skills: readonly Skill[] = []): string {
+/** The MCP server on the person's computer: headless, or in a ScadDesigner tab that connected to it. */
+export const LOCAL_TAB_INSTRUCTIONS = `Where the tools run: when the person has ScadDesigner open in a browser on this computer — served here or from its site — and has connected it to this server (Connect agent), every tool runs in that tab (status: runs "in the person's ScadDesigner tab"). The project is then what its editor holds, files by the names it shows; renders appear in the person's viewport, your edits land in their editor (and on disk when the file is linked), and the target and the notes are the ones they see. They may change things between your calls, so read a file again before you edit it when an edit is refused. Otherwise the tools run headless on this computer. Paths (render {path}, open_target, export_model) are on this computer either way.`;
+
+/** The server instructions, pointing to the workflows when there are any; `localTab` for the server a ScadDesigner tab may connect to. */
+export function serverInstructions(skills: readonly Skill[] = [], opts: { localTab?: boolean } = {}): string {
   const index = workflowIndex(skills);
-  if (!index) return INSTRUCTIONS;
-  const at = INSTRUCTIONS.indexOf("Notes in the code:");
-  return `${INSTRUCTIONS.slice(0, at)}${index}\n\n${INSTRUCTIONS.slice(at)}`;
+  let base = INSTRUCTIONS;
+  if (opts.localTab) base = `${base.slice(0, base.indexOf("Deviation sign:"))}${LOCAL_TAB_INSTRUCTIONS}\n\n${base.slice(base.indexOf("Deviation sign:"))}`;
+  if (!index) return base;
+  const at = base.indexOf("Notes in the code:");
+  return `${base.slice(0, at)}${index}\n\n${base.slice(at)}`;
 }
 
 /** Each workflow as a prompt the person can pick, with what to do as its one argument. */
@@ -151,14 +154,17 @@ export function createTools(engine: Engine, ws: Workspace, skills: readonly Skil
         'Open the mesh to recreate (STL, 3MF or OBJ, millimetres). Optional transform, applied in this order: scale, rotate (degrees about X then Y then Z, like OpenSCAD rotate([x,y,z])), translate, then place ("bed": centred on X/Y standing on Z=0; "origin": centred). Returns its size, volume and whether it is closed.',
       inputSchema: obj({
         path: str("Absolute path to the mesh file."),
+        url: str("Or a url to fetch it from (a download link)."),
         rotate: vec3("Degrees about X, Y, Z."),
         translate: vec3("mm."),
         scale: { type: "number", description: "Uniform scale factor, e.g. 25.4 for a mesh in inches." },
         place: { type: "string", enum: ["none", "bed", "origin"] },
-      }, ["path"]),
+      }),
       run: (args) =>
         guard(async () => {
-          const { path, bytes } = await host.readFile(reqString(args, "path"));
+          const url = optString(args, "url");
+          if (url === undefined && optString(args, "path") === undefined) throw new ToolError("Give the mesh's path, or a url to fetch it from.");
+          const { path, bytes } = url !== undefined ? await fetchMesh(url) : await host.readFile(reqString(args, "path"));
           let mesh;
           try {
             mesh = loadMesh(path, bytes);
@@ -579,6 +585,19 @@ export function createTools(engine: Engine, ws: Workspace, skills: readonly Skil
         }),
     },
   ];
+}
+
+/** A mesh from a url: its name (the last part of the path) and bytes. */
+async function fetchMesh(url: string): Promise<{ path: string; bytes: Uint8Array }> {
+  let res: Response;
+  try {
+    res = await fetch(url);
+  } catch (err) {
+    throw new ToolError(`Could not fetch ${url} (${(err as Error).message}): the site may not allow it. Ask the person to download it and open it in ScadDesigner.`);
+  }
+  if (!res.ok) throw new ToolError(`HTTP ${res.status} for ${url}`);
+  const name = decodeURIComponent(new URL(url).pathname.split("/").pop() || "target.stl");
+  return { path: name, bytes: new Uint8Array(await res.arrayBuffer()) };
 }
 
 /** JSON for the model: one field per line for structure, but arrays of numbers (points, bounds, vectors) on one line — pretty-printed, a section's outline takes a line per coordinate and most of the answer. */
