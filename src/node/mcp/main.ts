@@ -6,14 +6,19 @@
 
 import { createInterface } from "node:readline";
 import { NativeEngine } from "@/node/native-engine";
+import { Workspace } from "@/workspace/workspace";
+import { loadSkills } from "@/node/skill-files";
 import { createHandler } from "./protocol";
-import { createTools, INSTRUCTIONS } from "./tools";
+import { createPrompts, createTools, serverInstructions } from "./tools";
 
 const engine = new NativeEngine();
+// The workflows in skills/ reach the model as the guide tool and the person as prompts.
+const skills = loadSkills();
 const handle = createHandler(
-  { name: "scad-designer", version: "0.1.0", instructions: INSTRUCTIONS },
-  createTools(engine),
+  { name: "scad-designer", version: "0.1.0", instructions: serverInstructions(skills) },
+  createTools(engine, new Workspace(engine), skills),
   (err) => process.stderr.write(`scad-designer: ${(err as Error)?.stack ?? String(err)}\n`),
+  createPrompts(skills),
 );
 
 const info = await engine.info();

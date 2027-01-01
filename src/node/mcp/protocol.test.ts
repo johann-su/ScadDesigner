@@ -44,3 +44,38 @@ test("tools/list carries names, descriptions and schemas", async () => {
   const r = (await call({ id: 7, method: "tools/list" })) as { result: { tools: { name: string; inputSchema: object }[] } };
   assert.deepEqual(r.result.tools, [{ name: "echo", description: "echo", inputSchema: { type: "object" } }]);
 });
+
+test("prompts are offered only when there are any, listed with their arguments, and fetched as messages", async () => {
+  assert.equal(((await call({ id: 8, method: "initialize", params: {} })) as { result: { capabilities: Record<string, unknown> } }).result.capabilities.prompts, undefined);
+  const withPrompts = createHandler({ name: "t", version: "1" }, [echo], () => {}, [
+    {
+      name: "measure",
+      title: "Measure a part",
+      description: "Measure it.",
+      arguments: [{ name: "task", required: true }],
+      get: (args) => ({ messages: [{ role: "user", content: { type: "text", text: `do: ${args.task}` } }] }),
+    },
+  ]);
+  const ask = (body: object) => withPrompts(JSON.stringify({ jsonrpc: "2.0", ...body }));
+  const init = (await ask({ id: 1, method: "initialize", params: {} })) as { result: { capabilities: { prompts?: object } } };
+  assert.deepEqual(init.result.capabilities.prompts, { listChanged: false });
+  const list = (await ask({ id: 2, method: "prompts/list" })) as { result: { prompts: object[] } };
+  assert.deepEqual(list.result.prompts, [{ name: "measure", title: "Measure a part", description: "Measure it.", arguments: [{ name: "task", required: true }] }]);
+  const got = (await ask({ id: 3, method: "prompts/get", params: { name: "measure", arguments: { task: "the floor" } } })) as { result: { messages: { content: { text: string } }[] } };
+  assert.equal(got.result.messages[0].content.text, "do: the floor");
+  const missing = (await ask({ id: 4, method: "prompts/get", params: { name: "measure" } })) as { error: { code: number; message: string } };
+  assert.deepEqual(missing.error, { code: -32602, message: "Missing argument: task" });
+  const unknown = (await ask({ id: 5, method: "prompts/get", params: { name: "nope" } })) as { error: { code: number } };
+  assert.equal(unknown.error.code, -32602);
+});
+
+test("an argument a strict tool does not take is an error naming the ones it does", async () => {
+  const strict: ToolDefinition = { name: "look", description: "look", inputSchema: { type: "object", properties: { view: {}, width: {} }, additionalProperties: false }, run: async () => [{ type: "text", text: "ok" }] };
+  const h = createHandler({ name: "t", version: "1" }, [strict, echo]);
+  const res = (await h(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "look", arguments: { view: "top", target: "hidden" } } }))) as { result: { isError: boolean; content: { text: string }[] } };
+  assert.equal(res.result.isError, true);
+  assert.equal(res.result.content[0].text, "look takes no target. Its arguments: view, width.");
+  // A loose schema (no additionalProperties: false) lets anything through.
+  const loose = (await h(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "echo", arguments: { say: "hi", extra: 1 } } }))) as { result: { content: { text: string }[] } };
+  assert.equal(loose.result.content[0].text, "hi");
+});

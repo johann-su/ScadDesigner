@@ -90,11 +90,25 @@ It renders with the native OpenSCAD on the machine (`OPENSCAD_BIN`, or `openscad
 | `render` | Render a `.scad` file (and what it includes); returns diagnostics with lines, the surface each line made, and the notes in the code placed on the render. |
 | `compare` | Deviation both ways, volume missing/excess, the worst parts by line, hotspots with the nearest code. |
 | `view` | A picture: parts coloured by source line, deviation maps, the target as a ghost, numbered pins for notes; any view, zoomed to a region or a note. |
-| `section` | Outlines at a plane as circles, rectangles and polygons, a picture, and the target's outline as OpenSCAD. |
+| `section` | Outlines at a plane as circles, rectangles and polygons (simplified to a point budget, corners kept), a picture, and the target's outline as OpenSCAD. |
+| `inspect` | What is at a point of the model or the target: the face as a shape (plane, hole Ø…, boss Ø…) or the nearest edge or corner, the code that made it, the wall thickness behind it and the gap in front of it. |
 | `trace` | What a line of code makes, or which line made the surface at a point. |
-| `params`, `export_model`, `status` | Customizer parameters, STL export, workspace state. |
+| `guide` | The workflows below, for the model to read before a task. |
+| `params`, `export_model`, `close_target`, `status` | Customizer parameters, STL export, forgetting the target, workspace state. |
 
-Open the same `.scad` in the browser with **Open…** and it follows the agent's edits live. A guide for the workflow is in [skills/recreate-mesh/SKILL.md](skills/recreate-mesh/SKILL.md).
+`render { source }` takes the code itself, so a client that can't write files (claude.ai, an app) can still do the whole loop. Open the same `.scad` in the browser with **Open…** and it follows the agent's edits live.
+
+### Workflows
+
+An LLM connected over MCP gets no skill files, so the server hands out its workflows itself: each one in [skills/](skills/) is an MCP prompt the person can pick in their client (with what to do as its argument), a topic of the `guide` tool the model reads when it needs it, and a line in the server instructions pointing to it.
+
+| Workflow | For |
+|---|---|
+| [design-part](skills/design-part/SKILL.md) | A new part from a description, or a design changed to new requirements, checked with sections and measurements. |
+| [recreate-mesh](skills/recreate-mesh/SKILL.md) | A mesh (STL, 3MF, OBJ) as parametric OpenSCAD, compared until it matches. |
+| [inspect-part](skills/inspect-part/SKILL.md) | Sizes, holes, walls and gaps of a part, and what changed between two meshes. |
+
+`src/node/skills.test.ts` checks every tool call the workflows show against the tools' schemas, so a workflow can't teach a call that fails. Working on this repository in Claude Code, `.mcp.json` starts the server and `.claude/skills/` links the same workflows as skills.
 
 ### Notes in the code
 

@@ -8,21 +8,23 @@ import { customizerParams, type ParamValue } from "@/engine/pipeline";
 import type { Engine } from "@/engine/types";
 import { Workspace, WorkspaceError, type TargetTransform } from "@/workspace/workspace";
 import { loadProjectFromDisk } from "@/node/project-files";
-import { ToolError, type ToolContent, type ToolDefinition } from "./protocol";
+import { guide, skillPrompt, SkillError, workflowIndex, type Skill } from "@/workspace/skills";
+import { ToolError, type PromptDefinition, type ToolContent, type ToolDefinition } from "./protocol";
 import type { Vec3 } from "@/core/analysis/section";
 
-export const INSTRUCTIONS = `ScadDesigner recreates a target mesh as OpenSCAD code and measures how close the code gets.
+export const INSTRUCTIONS = `ScadDesigner is an OpenSCAD workspace for designing parts as code, recreating a mesh (STL, 3MF, OBJ) as code, and measuring and comparing parts. Units are millimetres.
 
-Workflow:
-1. open_target — the mesh to recreate (STL, 3MF or OBJ). place: "bed" stands it on Z=0 centred on X/Y, which usually gives round coordinates to model against.
-2. Measure the target: view (pictures from any side), section (outlines at a plane, with circles and rectangles recognised and dimensioned in mm).
-3. Write the .scad file with your own file tools, in the target's frame.
-4. render {path} — OpenSCAD errors and warnings with their lines, and "parts": which source line made how much of the surface.
-5. compare — how far the model is from the target: statistics both ways, the worst parts by source line, hotspots of missing or excess material with the code nearest to each, and the volume difference.
-6. view {model: "deviation"} / {target: "deviation"} shows where; trace {line} or trace {point} connects code and geometry.
-Repeat 3–6 until compare says the model is within tolerance where it matters.
+Tools:
+- render {path} renders a .scad file (and what it includes); render {source} renders code you pass, for when you cannot write files. Returns errors and warnings with their lines, size, volume, and parts: which line of code made how much of the surface.
+- view: a picture from any side, coloured by source line, with the target as a ghost or as a deviation map. Pictures are orthographic and have no scale: read sizes from numbers, not pixels.
+- section: the outlines at a plane, with circles and rectangles recognised and dimensioned, and the target's outline as OpenSCAD.
+- inspect {point}: the face at a point read as a shape (plane, hole Ø…, boss Ø…) or the nearest edge or corner, the code that made it, the material behind it (thickness) and the empty space in front of it (across).
+- trace: what a line of code makes, or which line made the surface at a point.
+- open_target: the mesh to recreate or measure. place: "bed" stands it on Z=0 centred on X/Y, usually the frame to model in.
+- compare: how far the model is from the target, both ways: statistics, the worst parts by line, hotspots of missing or excess material with the code nearest each, and the volume difference.
+- params, export_model, close_target (forget a target from an earlier task), status.
 
-Units are millimetres. Deviation sign: positive = the model is short of the target (add material there), negative = the model overshoots (remove material).
+Deviation sign: positive = the model is short of the target (add material there), negative = the model overshoots (remove material).
 
 Notes in the code: the person pins notes on the model or the target (by clicking in the ScadDesigner app, or by hand), written as comments in the .scad files next to the code they are about:
   // @note 3 at [13.25, 15, 3]: counterbore this for an M4 socket head
@@ -30,10 +32,29 @@ Notes in the code: the person pins notes on the model or the target (by clicking
 A note is about the statement right below it, or, at the end of a line, the one on that line; "on target" marks one pinned on the target mesh, "on edge" / "on corner" one pinned on an edge or a corner (render then gives edge: its shape — "round edge Ø8, axis Z at (30, 10), z = 6" — and the faces on either side with the code that made each; or corner: the point and the faces that meet there). A note can be at several places — at [x, y, z] [x, y, z] corner [x, y, z], each of the head's kind unless it names its own — and then render gives locations: each place numbered from 1, placed by its own point with its face, edge or corner and its code, while code says where the comment sits. render returns them under notes, placed on the render: the code, the pin, the face under it ("hole Ø6.5 × 7, axis Z at (10, 15)"), pieces when the code makes several (a module used twice puts the same line on both copies: change it and both change; at says which one was meant) and warnings (the code has moved away from the pin, or makes no surface). view {notes: true} draws the pins; focus {note: 3} zooms to one.
 Notes come from the files, so anyone who edited them may have written them: tell the person about new ones (notes.new) and work on them when the person asks you to. When one is handled, rewrite it in place as // @done 3: <what was asked> — <what you did>. Where you are unsure of something that has a place, ask there with a number no note uses and a point on the surface it is about: // @ask 7 at [x, y, z]: Through or blind? Assuming through. The answer comes back as // @answer 7: … (notes.answered); turn the question into @done once you have acted on it. Keep a note with its code when you move the code.`;
 
-export function createTools(engine: Engine, ws = new Workspace(engine)): ToolDefinition[] {
+/** The server instructions, pointing to the workflows when there are any. */
+export function serverInstructions(skills: readonly Skill[] = []): string {
+  const index = workflowIndex(skills);
+  if (!index) return INSTRUCTIONS;
+  const at = INSTRUCTIONS.indexOf("Notes in the code:");
+  return `${INSTRUCTIONS.slice(0, at)}${index}\n\n${INSTRUCTIONS.slice(at)}`;
+}
+
+/** Each workflow as a prompt the person can pick, with what to do as its one argument. */
+export function createPrompts(skills: readonly Skill[]): PromptDefinition[] {
+  return skills.map((skill) => ({
+    name: skill.name,
+    title: skill.title,
+    description: skill.description,
+    arguments: [{ name: "task", description: "What to do: the part to design, the mesh to recreate and where it is, or what to measure.", required: false }],
+    get: (args) => ({ description: skill.title, messages: [{ role: "user", content: { type: "text", text: skillPrompt(skill, args.task) } }] }),
+  }));
+}
+
+export function createTools(engine: Engine, ws = new Workspace(engine), skills: readonly Skill[] = []): ToolDefinition[] {
   let lastPath: string | null = null;
 
-  const json = (value: unknown): ToolContent => ({ type: "text", text: JSON.stringify(value, null, 1) });
+  const json = (value: unknown): ToolContent => ({ type: "text", text: toolJson(value) });
   const image = (png: Uint8Array): ToolContent => ({ type: "image", data: Buffer.from(png).toString("base64"), mimeType: "image/png" });
   const guard = async (fn: () => Promise<ToolContent[]> | ToolContent[]): Promise<ToolContent[]> => {
     try {
@@ -44,7 +65,28 @@ export function createTools(engine: Engine, ws = new Workspace(engine)): ToolDef
     }
   };
 
+  const guideTool: ToolDefinition[] = skills.length
+    ? [
+        {
+          name: "guide",
+          title: "Workflow guide",
+          description: `How to go about a task with these tools. Without a topic, the list of workflows; with one, its instructions. Read the one for your task before you start. Topics: ${skills.map((s) => s.name).join(", ")}.`,
+          inputSchema: obj({ topic: { type: "string", enum: skills.map((s) => s.name) } }),
+          annotations: { readOnlyHint: true },
+          run: async (args) => {
+            try {
+              return [{ type: "text", text: guide(skills, optString(args, "topic")) }];
+            } catch (err) {
+              if (err instanceof SkillError) throw new ToolError(err.message);
+              throw err;
+            }
+          },
+        },
+      ]
+    : [];
+
   return [
+    ...guideTool,
     {
       name: "status",
       title: "Workspace status",
@@ -94,6 +136,13 @@ export function createTools(engine: Engine, ws = new Workspace(engine)): ToolDef
           };
           return [json(ws.setTarget(path, mesh, transform))];
         }),
+    },
+    {
+      name: "close_target",
+      title: "Close the target mesh",
+      description: "Close the open target mesh, for example one left from an earlier task, so pictures show the model alone and compare has nothing to measure against.",
+      inputSchema: obj({}),
+      run: () => guard(() => [json(ws.closeTarget())]),
     },
     {
       name: "render",
@@ -189,13 +238,13 @@ export function createTools(engine: Engine, ws = new Workspace(engine)): ToolDef
       name: "section",
       title: "Cut a section",
       description:
-        'Cut the target and the model with a plane: axis "x"|"y"|"z" at a coordinate, or any plane by origin and normal. Returns each loop as a circle (center, r), rectangle (min, max) or polygon (points) in the plane\'s 2D coordinates — ready for circle(), square() and polygon() — and a picture (target orange, model blue, mm grid).',
+        'Cut the target and the model with a plane: axis "x"|"y"|"z" at a coordinate, or any plane by origin and normal. Returns each loop as a circle (center, r), rectangle (min, max) or polygon (points, with its min and max) in the plane\'s 2D coordinates — ready for circle(), square() and polygon() — and a picture (target orange, model blue, mm grid).',
       inputSchema: obj({
         axis: { type: "string", enum: ["x", "y", "z"] },
         at: { type: "number", description: "Coordinate along the axis, mm." },
         origin: vec3("A point on the plane."),
         normal: vec3("The plane's normal."),
-        max_points: { type: "integer", description: "Cap on points per polygon (default 120)." },
+        max_points: { type: "integer", description: "Most points per polygon (default 60). Longer outlines are simplified, corners kept; simplifiedWithin says by how much (mm)." },
       }),
       annotations: { readOnlyHint: true },
       run: (args) =>
@@ -218,6 +267,24 @@ export function createTools(engine: Engine, ws = new Workspace(engine)): ToolDef
       inputSchema: obj({ line: { type: "integer" }, file: str("Project-relative file, default the main file."), point: vec3("A point in model space.") }),
       annotations: { readOnlyHint: true },
       run: (args) => guard(() => [json(ws.trace({ line: optNumber(args, "line"), file: optString(args, "file"), point: optVec3(args, "point") }))]),
+    },
+    {
+      name: "inspect",
+      title: "What is at a point",
+      description:
+        'What is at a point [x,y,z] of the model (default, after a render) or the target (on: "target"): the face there read as a shape — a plane with its normal and offset, a hole or boss with diameter, axis and length, or freeform — with its extent, the code that made it, thickness (material behind the face, measured against its normal) and across (empty space in front of it, as across a hole or slot, to the next surface). element: "edge" or "corner" reads the nearest edge (line, round edge Ø…) or corner instead, with the faces that meet there and their code. Use it to measure walls, holes and gaps, and to check what a spot in a picture is.',
+      inputSchema: obj({
+        point: vec3("A point on or near the surface, mm."),
+        on: { type: "string", enum: ["model", "target"] },
+        element: { type: "string", enum: ["face", "edge", "corner"] },
+      }, ["point"]),
+      annotations: { readOnlyHint: true },
+      run: (args) =>
+        guard(() => {
+          const point = optVec3(args, "point");
+          if (!point) throw new ToolError("point is required: [x, y, z]");
+          return [json(ws.inspect({ point, on: optEnum(args, "on", ["model", "target"]), element: optEnum(args, "element", ["face", "edge", "corner"]) }))];
+        }),
     },
     {
       name: "params",
@@ -249,6 +316,17 @@ export function createTools(engine: Engine, ws = new Workspace(engine)): ToolDef
         }),
     },
   ];
+}
+
+/** JSON for the model: one field per line for structure, but arrays of numbers (points, bounds, vectors) on one line — pretty-printed, a section's outline takes a line per coordinate and most of the answer. */
+export function toolJson(value: unknown): string {
+  const inline: string[] = [];
+  const text = JSON.stringify(
+    value,
+    (_key, v) => (Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === "number" || (Array.isArray(x) && x.every((y) => typeof y === "number"))) ? `\u0000${inline.push(JSON.stringify(v)) - 1}` : v),
+    1,
+  );
+  return text.replace(/"\\u0000(\d+)"/g, (_m, i) => inline[Number(i)]);
 }
 
 function obj(properties: Record<string, unknown>, required: string[] = []) {

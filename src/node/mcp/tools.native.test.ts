@@ -7,7 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NativeEngine } from "@/node/native-engine";
 import { createHandler } from "@/node/mcp/protocol";
-import { createTools, INSTRUCTIONS } from "@/node/mcp/tools";
+import { createPrompts, createTools, INSTRUCTIONS, serverInstructions } from "@/node/mcp/tools";
+import { loadSkills } from "@/node/skill-files";
+import { Workspace } from "@/workspace/workspace";
 import { renderProject } from "@/engine/pipeline";
 import { writeBinaryStl } from "@/core/mesh/stl";
 
@@ -277,4 +279,90 @@ test("a note at several places is placed at each by its own point, with a pin at
   const pic = await tool("view", { notes: true, focus: { note: 1 }, width: 320, height: 240 });
   assert.equal(pic[0].type, "image");
   assert.deepEqual(data(pic).legend.notes.map((n: { id: number; pins?: number }) => [n.id, n.pins]), [[1, 2], [2, 3]]);
+});
+
+test("inspect reads a hole's diameter, the wall behind it, a plate's thickness and an edge, on the render and on the target", { skip, timeout: 120_000 }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scad-designer-test-"));
+  const { tool, data } = session();
+  data(await tool("open_target", { path: await targetFile(dir) }));
+  data(await tool("render", { source: TARGET }));
+
+  // The hole's wall at x = 34: a Ø8 hole along Z, made by the cylinder on line 3; 6 mm of plate behind it to x = 40, 8 mm across to the far wall.
+  const wall = data(await tool("inspect", { point: [34, 10, 3] }));
+  assert.equal(wall.surface.kind, "cylinder");
+  assert.equal(wall.surface.role, "hole");
+  assert.ok(Math.abs(wall.surface.diameter - 8) < 0.02, `diameter ${wall.surface.diameter}`);
+  assert.equal(wall.code.line, 3);
+  assert.ok(Math.abs(wall.thickness - 6) < 0.02, `thickness ${wall.thickness}`);
+  assert.ok(Math.abs(wall.across - 8) < 0.02, `across ${wall.across}`);
+
+  // The plate's top face: 6 mm thick, open above.
+  const top = data(await tool("inspect", { point: [20, 10, 6] }));
+  assert.equal(top.surface.kind, "plane");
+  assert.ok(Math.abs(top.thickness - 6) < 1e-3);
+  assert.equal(top.across, null);
+
+  // The same hole on the target mesh, and its rim as an edge.
+  const onTarget = data(await tool("inspect", { point: [34, 10, 3], on: "target" }));
+  assert.ok(Math.abs(onTarget.surface.diameter - 8) < 0.02);
+  const rim = data(await tool("inspect", { point: [34, 10, 6], element: "edge" }));
+  assert.equal(rim.edge.kind, "circle");
+  assert.ok(Math.abs(rim.edge.diameter - 8) < 0.02);
+});
+
+test("compare warns when the target sits away from the model, and says nothing once it is placed", { skip, timeout: 120_000 }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scad-designer-test-"));
+  const path = await targetFile(dir);
+  const { tool, data } = session();
+  data(await tool("open_target", { path, translate: [98, 98, 0] }));
+  data(await tool("render", { source: TARGET }));
+  const apart = data(await tool("compare", {}));
+  assert.match(apart.warning, /hardly overlap.*place "bed"/);
+  data(await tool("open_target", { path }));
+  assert.equal(data(await tool("compare", {})).warning, undefined);
+});
+
+test("two meshes compare through render { source: import(…) }, lined up in their file coordinates", { skip, timeout: 120_000 }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scad-designer-test-"));
+  const v1 = await targetFile(dir);
+  const v2Mesh = await renderProject(engine, { files: { "v2.scad": TARGET.replace("d = 8", "d = 10") }, main: "v2.scad" }, { trace: false });
+  const v2 = join(dir, "v2.stl");
+  await writeFile(v2, writeBinaryStl(v2Mesh.mesh!));
+  const { tool, data } = session();
+  data(await tool("open_target", { path: v1 }));
+  assert.equal(data(await tool("render", { source: `import("${v2}");` })).ok, true);
+  const c = data(await tool("compare", { tolerance: 0.05 }));
+  assert.equal(c.warning, undefined);
+  // v2's hole is 1 mm wider all round: material v1 has and v2 lacks, around the hole.
+  const hole = c.hotspots.find((h: { kind: string; center: number[] }) => h.kind === "missing" && Math.hypot(h.center[0] - 30, h.center[1] - 10) < 2);
+  assert.ok(hole, JSON.stringify(c.hotspots.map((h: { kind: string; center: number[] }) => [h.kind, h.center])));
+  assert.ok(hole.mean > 0.8 && hole.mean < 1.2, `mean ${hole.mean}`);
+});
+
+test("the workflows reach the model as the guide tool and the person as prompts, over the wire", { timeout: 30_000 }, async () => {
+  const skills = loadSkills();
+  const handle = createHandler({ name: "t", version: "0", instructions: serverInstructions(skills) }, createTools(engine, new Workspace(engine), skills), () => {}, createPrompts(skills));
+  const rpc = async (method: string, params: object = {}) => ((await handle(JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }))) as { result: Record<string, unknown> }).result;
+  const init = await rpc("initialize", { protocolVersion: "2025-06-18" });
+  assert.match(String(init.instructions), /guide \{topic\}.*recreate-mesh/);
+  assert.deepEqual((init.capabilities as { prompts: object }).prompts, { listChanged: false });
+  const prompts = (await rpc("prompts/list")).prompts as { name: string }[];
+  assert.deepEqual(prompts.map((p) => p.name), ["design-part", "inspect-part", "recreate-mesh"]);
+  const got = (await rpc("prompts/get", { name: "inspect-part", arguments: { task: "how thick is the floor of box.stl?" } })) as { messages: { content: { text: string } }[] };
+  assert.match(got.messages[0].content.text, /Task: how thick is the floor of box\.stl\?\n\n# Inspect, measure and compare parts/);
+  const topic = (await rpc("tools/call", { name: "guide", arguments: { topic: "design-part" } })) as { content: { text: string }[] };
+  assert.match(topic.content[0].text, /^# Design a part from a description/);
+  const bad = (await rpc("tools/call", { name: "guide", arguments: { topic: "nope" } })) as { isError: boolean };
+  assert.equal(bad.isError, true);
+});
+
+test("close_target forgets a target left from an earlier task: pictures show the model alone and compare asks for one", { skip, timeout: 120_000 }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scad-designer-test-"));
+  const { tool, data } = session();
+  data(await tool("open_target", { path: await targetFile(dir) }));
+  data(await tool("render", { source: ATTEMPT }));
+  assert.equal(data(await tool("view", {})).legend.target, "orange, see-through");
+  assert.match(data(await tool("close_target")).closed, /target\.stl$/);
+  assert.equal(data(await tool("view", {})).legend.target, undefined);
+  assert.equal(data(await tool("status")).target, null);
 });

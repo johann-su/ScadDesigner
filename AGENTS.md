@@ -8,14 +8,15 @@ A Vite + React + three.js app with a pure TypeScript core, a Node side (native O
 |---|---|---|
 | `src/core/scad/` | OpenSCAD lexer, statement-level parser, source tagging (`instrument.ts`), code ↔ tag lookups (`trace.ts`), notes in the code (`notes.ts`), log parsing | yes |
 | `src/core/mesh/` | Mesh type and utilities, STL/3MF/OBJ readers, STL writer, test primitives | yes |
-| `src/core/analysis/` | Signed distance (BVH), sampling, compare + hotspots, volume difference, sections, OpenSCAD snippets from sections, colour-map fields, the face at a point read as a plane or cylinder (`feature.ts`), faces/edges/corners recovered from a mesh (`topology.ts`) | yes |
+| `src/core/analysis/` | Signed distance (BVH), sampling, compare + hotspots, volume difference, sections, OpenSCAD snippets from sections, colour-map fields, the face at a point read as a plane or cylinder (`feature.ts`), faces/edges/corners recovered from a mesh (`topology.ts`), thickness and clearance at a point (`measure.ts`) | yes |
 | `src/core/raster/` | Software rasteriser and PNG encoder for headless pictures | yes |
 | `src/engine/` | Engine interface, render pipeline, WebAssembly worker engine, HTTP engine, render-service wire format and argument check | pipeline/wire yes |
-| `src/workspace/` | The agent-facing workspace (target, render, compare, view, section, trace) as JSON + PNG | yes (engine injected) |
+| `src/workspace/` | The agent-facing workspace (target, render, compare, view, section, inspect, trace) as JSON + PNG; the workflows as prompts and guide topics (`skills.ts`) | yes (engine injected) |
 | `src/node/` | Native OpenSCAD engine, project loading from disk, render service, MCP server | no |
 | `src/core/catalog/` | Catalog launch links (`#open`/`#save`), the save-back client (print-vault's apps contract, version 1), which kind of save to offer | yes (fetch injected) |
 | `public/print-vault-app.json` | The manifest a catalog installs ScadDesigner from: relative URLs, permissions. `manifest.test.ts` checks it hands over the links `readLaunch` reads. print-vault lists ScadDesigner as verified (`src/lib/apps/verified/index.ts`) and reads this file from `main`, so a push to `main` reaches catalogs as an update for their admins to approve. Its `version` must match `package.json` | — |
 | `src/app/` | React UI, store (zustand), scene controller (three.js), analysis worker; `catalog.ts` wires the catalog connection | no |
+| `skills/` | The agent's workflows (design, recreate, inspect), served over MCP as prompts and the `guide` tool (`src/workspace/skills.ts`, `src/node/skill-files.ts`) and linked for Claude Code from `.claude/skills/`. `src/node/skills.test.ts` checks every `tool { … }` they show against the tool schemas; write tool calls in them that way | — |
 
 Keep new logic in `src/core` (or `src/workspace`) with tests, and keep `src/app`/`src/node` as wiring. The browser and the MCP tools must keep producing the same numbers: both go through `renderProject` and `compareMeshes`.
 

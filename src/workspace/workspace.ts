@@ -7,13 +7,14 @@ import { compareMeshes, type CompareResult } from "@/core/analysis/compare";
 import { volumeDifference, type VolumeDifference } from "@/core/analysis/volume";
 import { SurfaceQuery } from "@/core/analysis/surface";
 import { deviationField } from "@/core/analysis/field";
-import { axisPlane, frameFor, sectionMesh, type Section, type SectionFrame, type Vec3 } from "@/core/analysis/section";
+import { axisPlane, frameFor, sectionMesh, simplifyToCount, type Section, type SectionFrame, type Vec3 } from "@/core/analysis/section";
 import { sectionToScad } from "@/core/analysis/section-scad";
 import { deviationColor, MODEL_COLOR, noteColor, rgbHex, TARGET_COLOR, tagColor } from "@/core/colormap";
 import { plotLoops, renderLayers, unionBounds, type Layer, type Pin, type ViewName } from "@/core/raster/raster";
-import type { MeshAdjacency } from "@/core/analysis/feature";
+import { meshAdjacency, type MeshAdjacency } from "@/core/analysis/feature";
 import type { MeshTopology } from "@/core/analysis/topology";
-import { notePins, placeNote, type NoteModel, type PlacedNote } from "@/core/analysis/place-notes";
+import { describeAt, notePins, placeNote, type NoteModel, type PlaceContext, type PlacedNote } from "@/core/analysis/place-notes";
+import { wallAt } from "@/core/analysis/measure";
 import { collectNotes, type NoteProblem } from "@/core/scad/notes";
 
 export type { PlacedNote } from "@/core/analysis/place-notes";
@@ -100,6 +101,13 @@ export class Workspace {
     return this.targetInfo();
   }
 
+  /** Forget the target (one left open from an earlier task), so pictures and compare are about the model alone. */
+  closeTarget() {
+    const had = this.target?.name ?? null;
+    this.target = null;
+    return { closed: had };
+  }
+
   targetInfo() {
     const t = this.requireTarget();
     const b = bounds(t.mesh);
@@ -175,15 +183,7 @@ export class Workspace {
     // The agent works on what is open; done notes are only counted.
     const live = notes.filter((n) => n.kind !== "done");
     const model = output.ok && output.mesh && this.model?.output === output ? this.model : null;
-    const geometry: NoteModel | null = model ? { mesh: output.mesh!, triTags: output.triTags!, sites: output.tags, query: model.query, adjacency: model.adjacency, topology: model.topology } : null;
-    const ctx = { model: geometry, target: this.target, noModel: "the render failed", traceNote: output.traceNote };
-    this.placed = live.map((n) => placeNote(n, n.owner && output.trace ? output.trace.tagsAt(n.file, n.owner.nameStart) : null, ctx));
-    // Keep what placing built for the next call.
-    if (model && geometry) {
-      model.query = geometry.query;
-      model.adjacency = geometry.adjacency;
-      model.topology = geometry.topology;
-    }
+    this.placed = this.withPlaceContext(model, "the render failed", output.traceNote, (ctx) => live.map((n) => placeNote(n, n.owner && output.trace ? output.trace.tagsAt(n.file, n.owner.nameStart) : null, ctx)));
     const report: NoteReport = {
       open: this.placed.filter((n) => n.kind === "note"),
       answered: this.placed.filter((n) => n.kind === "ask" && n.answer !== undefined),
@@ -228,7 +228,9 @@ export class Workspace {
       excessPct: round(s.excessPct, 1),
     });
     const targetVolume = closed ? volume(target.mesh) : null;
+    const apart = boundsApart(bounds(target.mesh), bounds(model.output.mesh!));
     return {
+      ...(apart ? { warning: apart } : {}),
       tolerance: this.tolerance,
       signConvention: "positive = model short of target (missing material), negative = model overshoots (excess)",
       onTarget: stats(result.target),
@@ -380,31 +382,41 @@ export class Workspace {
     if (opts.axis) frame = axisPlane(opts.axis, opts.at ?? 0);
     else if (opts.origin && opts.normal) frame = frameFor({ origin: opts.origin, normal: opts.normal });
     else throw new WorkspaceError("Give either axis and at, or origin and normal.");
-    const maxPoints = opts.maxPoints ?? 120;
+    const maxPoints = Math.max(4, opts.maxPoints ?? 60);
     const out: Record<string, unknown> = {
       plane: { origin: frame.origin, normal: roundVec(frame.normal), u: roundVec(frame.u), v: roundVec(frame.v) },
-      coordinates: "2D points are (u, v) in the plane: origin + u·U + v·V. Counter-clockwise loops are material outlines, clockwise ones holes.",
+      coordinates: "2D points are (u, v) in the plane: origin + u·U + v·V — for an x cut (y, z), a y cut (x, z), a z cut (x, y). Counter-clockwise loops are material outlines, clockwise ones holes.",
     };
     const series = [];
-    const describe = (s: Section) =>
-      s.loops.map((l) => ({
+    // Polygons longer than maxPoints are simplified, not sampled, so their corners stay; the JSON and the OpenSCAD carry the same points.
+    const fitted = (s: Section): Section => ({
+      ...s,
+      loops: s.loops.map((l) => {
+        if (l.shape.kind !== "polygon") return l;
+        const fit = simplifyToCount(l.shape.points, maxPoints);
+        return fit.epsilon ? { ...l, shape: { kind: "polygon" as const, points: fit.points }, simplifiedWithin: fit.epsilon } : l;
+      }),
+    });
+    const describe = (s: Section, fit: Section) =>
+      fit.loops.map((l, i) => ({
         area: round(l.area, 2),
         role: l.area >= 0 ? "outline" : "hole",
-        ...(l.shape.kind === "polygon"
-          ? { kind: "polygon", points: l.shape.points.length <= maxPoints ? l.shape.points : thin(l.shape.points, maxPoints), pointCount: l.shape.points.length }
-          : l.shape),
+        ...(l.shape.kind === "polygon" ? { kind: "polygon", ...extent(s.loops[i].points), points: l.shape.points.map((p) => roundVec(p)), pointCount: s.loops[i].points.length } : l.shape),
+        ...("simplifiedWithin" in l ? { simplifiedWithin: round(l.simplifiedWithin as number, 3) } : {}),
         ...(l.closed ? {} : { open: true }),
       }));
     if (this.target) {
       const s = sectionMesh(this.target.mesh, frame, { simplify: 0.005 });
-      out.target = describe(s);
-      out.targetAsScad = sectionToScad(s);
+      const fit = fitted(s);
+      out.target = describe(s, fit);
+      out.targetAsScad = sectionToScad(fit);
       series.push({ loops: s.loops.map((l) => l.points), color: TARGET_COLOR, width: 6 });
     }
     if (this.model) {
       const s = sectionMesh(this.model.output.mesh!, frame, { simplify: 0.005 });
-      out.model = describe(s);
-      out.modelAsScad = sectionToScad(s);
+      const fit = fitted(s);
+      out.model = describe(s, fit);
+      out.modelAsScad = sectionToScad(fit);
       series.push({ loops: s.loops.map((l) => l.points), color: [0.2, 0.36, 0.78] as [number, number, number], width: 2 });
     }
     if (series.length === 0) throw new WorkspaceError("Nothing to cut: open a target or render a model first.");
@@ -457,6 +469,39 @@ export class Workspace {
     };
   }
 
+  /** What is at a point of the model or the target: the face there as a shape (or the nearest edge or corner), the code that made it, and on a face the material behind it and the empty space in front of it. */
+  inspect(opts: { point: Vec3; on?: "model" | "target"; element?: "face" | "edge" | "corner" }) {
+    const on = opts.on ?? (this.model?.output.mesh ? "model" : "target");
+    const geom = on === "target" ? this.requireTarget() : this.requireModel();
+    const element = opts.element ?? "face";
+    const place = this.withPlaceContext(this.model?.output.mesh ? this.model : null, "nothing is rendered", this.model?.output.traceNote, (ctx) => describeAt(opts.point, element, on === "target", ctx));
+    const mesh = on === "target" ? this.target!.mesh : this.model!.output.mesh!;
+    const query = (geom.query ??= new SurfaceQuery(mesh));
+    const hit = query.closest(...opts.point);
+    if (!hit) throw new WorkspaceError(`The ${on} is empty.`);
+    const out: Record<string, unknown> = { on, point: opts.point, distance: round(hit.distance), ...place };
+    if (element === "face") {
+      const normals = (geom.adjacency ??= meshAdjacency(mesh)).normals;
+      const n: Vec3 = [normals[3 * hit.tri], normals[3 * hit.tri + 1], normals[3 * hit.tri + 2]];
+      out.normal = roundVec(n);
+      Object.assign(out, wallAt(query, hit.point, n));
+    }
+    return out;
+  }
+
+  /** Run `fn` with the render and the target as notes see them, and keep the search structures it builds for the next call. */
+  private withPlaceContext<T>(model: ModelState | null, noModel: string, traceNote: string | undefined, fn: (ctx: PlaceContext) => T): T {
+    const output = model?.output;
+    const geometry: NoteModel | null = model && output?.mesh ? { mesh: output.mesh, triTags: output.triTags!, sites: output.tags, query: model.query, adjacency: model.adjacency, topology: model.topology } : null;
+    const result = fn({ model: geometry, target: this.target, noModel, traceNote });
+    if (model && geometry) {
+      model.query = geometry.query;
+      model.adjacency = geometry.adjacency;
+      model.topology = geometry.topology;
+    }
+    return result;
+  }
+
   /** Map resolution for colour maps: about 1/150 of the part, never finer than the tolerance needs. */
   private mapEdge(): number {
     const list: Bounds[] = [];
@@ -483,13 +528,33 @@ function colorsFor(values: Float32Array, tol: number, range: number): Float32Arr
   return out;
 }
 
-function thin<T>(points: T[], max: number): T[] {
-  const step = points.length / max;
-  return Array.from({ length: max }, (_, i) => points[Math.floor(i * step)]);
+/** The min and max corners of a 2D loop, for reading a polygon's size without its points. */
+function extent(points: [number, number][]): { min: number[]; max: number[] } {
+  const xs = points.map((p) => p[0]);
+  const ys = points.map((p) => p[1]);
+  return { min: roundVec([Math.min(...xs), Math.min(...ys)]), max: roundVec([Math.max(...xs), Math.max(...ys)]) };
 }
 
 function clampInt(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, Math.round(v)));
+}
+
+/** A warning when the model and the target hardly overlap: then every number compare gives is about placement, not shape. */
+function boundsApart(t: Bounds, m: Bounds): string | null {
+  // Padded a little so a flat part still has a volume to overlap.
+  const pad = 0.01 * Math.max(Math.hypot(...boundsSize(t)), Math.hypot(...boundsSize(m)));
+  let shared = 1, vt = 1, vm = 1;
+  for (let d = 0; d < 3; d++) {
+    shared *= Math.max(0, Math.min(t.max[d], m.max[d]) - Math.max(t.min[d], m.min[d]) + 2 * pad);
+    vt *= t.max[d] - t.min[d] + 2 * pad;
+    vm *= m.max[d] - m.min[d] + 2 * pad;
+  }
+  if (shared >= 0.5 * Math.min(vt, vm)) return null;
+  return `The model and the target hardly overlap (target ${fmtBounds(t)}, model ${fmtBounds(m)}), so these numbers measure where the target sits, not its shape. Place it in the frame the code models in: open_target with place "bed" (centred on X/Y, standing on Z = 0), or translate/rotate.`;
+}
+
+function fmtBounds(b: Bounds): string {
+  return `[${roundVec(b.min, 1).join(", ")}]–[${roundVec(b.max, 1).join(", ")}]`;
 }
 
 function translationMatrix([x, y, z]: Vec3): number[] {
