@@ -310,6 +310,47 @@ kbd {
   cursor: pointer;
 }
 
+.agent-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--rule-strong);
+  background: var(--sheet-raised);
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.agent-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--rule-strong);
+}
+
+.agent-chip.is-connected .agent-dot {
+  background: #2e9d5b;
+}
+
+.agent-chip.is-working .agent-dot {
+  background: var(--layout-blue);
+  animation: agent-pulse 1s ease-in-out infinite alternate;
+}
+
+@keyframes agent-pulse {
+  to {
+    opacity: 0.3;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-chip.is-working .agent-dot {
+    animation: none;
+  }
+}
+
 .render-controls {
   display: flex;
   align-items: center;

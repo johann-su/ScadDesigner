@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createHandler, ToolError, type ToolDefinition } from "@/node/mcp/protocol";
+import { createHandler, ToolError, type ToolDefinition } from "@/workspace/mcp/protocol";
 
 const echo: ToolDefinition = {
   name: "echo",

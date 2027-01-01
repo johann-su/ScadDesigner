@@ -140,7 +140,17 @@ export class Workspace {
   }
 
   async render(project: Project, parameters?: Record<string, ParamValue>, signal?: AbortSignal) {
-    const output = await renderProject(this.engine, project, { parameters, signal });
+    const rendered = await this.produce(project, parameters, signal);
+    return this.adopt(rendered.project, rendered.output);
+  }
+
+  /** Make the render: here through the engine. In a browser tab the app renders (src/app/agent-bridge.ts), so the viewport, the notes and the comparison follow, and hands back what it rendered. */
+  protected async produce(project: Project, parameters?: Record<string, ParamValue>, signal?: AbortSignal): Promise<{ project: Project; output: RenderOutput }> {
+    return { project, output: await renderProject(this.engine, project, { parameters, signal }) };
+  }
+
+  /** Take a render as the model — one made here, or one the person made in the app — with its notes read and placed; returns what render returns. */
+  adopt(project: Project, output: RenderOutput) {
     if (output.ok) this.model = { project, output };
     const notes = this.readNotes(project, output);
     const summary = this.renderSummary(output);

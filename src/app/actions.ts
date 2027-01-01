@@ -38,6 +38,12 @@ export async function probeEngines(): Promise<void> {
   if (preferred) void renderNow();
 }
 
+/** The engine renders use now: the agent's tools render with it too. */
+export function currentEngine(): Engine | null {
+  const kind = get().engine;
+  return kind ? engines[kind] : null;
+}
+
 export function setEngine(kind: EngineKind) {
   set({ engine: kind });
   void renderNow();
@@ -189,6 +195,18 @@ export async function placeTargetAtOrigin(): Promise<void> {
 
 export function clearTarget() {
   void setTarget(null);
+}
+
+/** Show a mesh as the target: one the agent opened. */
+export async function showTarget(name: string, mesh: Mesh): Promise<void> {
+  await setTarget(targetFrom(name, mesh));
+}
+
+/** Put a project in the editor — code the agent wrote, or a file it loaded from disk — unlinked and without rendering. */
+export function setProject(files: Record<string, string>, main: string) {
+  unlink();
+  set({ files, main, active: main, linked: false, unsaved: false, paramValues: {}, params: [] });
+  paramsSource = null;
 }
 
 export function editFile(path: string, text: string) {

@@ -7,18 +7,19 @@ import { mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/pro
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { loadProjectFromDisk } from "@/node/project-files";
 import type { Project } from "@/engine/pipeline";
+import { Freshness, SessionError, type ProjectAccess } from "@/workspace/mcp/host";
 
-export class SessionError extends Error {}
+export { SessionError };
 
 const READABLE = /\.(scad|json|csv|dat|txt|svg|dxf)$/i;
 const WRITABLE = /\.scad$/i;
 const MAX_LIST = 300;
 
-export class ProjectSession {
+export class ProjectSession implements ProjectAccess {
   private disk: { main: string; root: string } | null = null;
   private inline: Project | null = null;
   /** Per file, the text the agent last read or wrote. */
-  private seenText = new Map<string, string>();
+  private seenText = new Freshness();
 
   /** The main .scad file on disk, if the project is on disk. */
   get mainPath(): string | null {
@@ -38,7 +39,7 @@ export class ProjectSession {
   }
 
   /** A file on disk becomes the project (render { path }, or reading a file when there is none yet). */
-  openDisk(main: string, root: string) {
+  openDisk(main: string, root: string, _project?: Project) {
     if (this.disk?.root !== root || this.inline) this.seenText.clear();
     this.disk = { main, root };
     this.inline = null;
@@ -48,7 +49,8 @@ export class ProjectSession {
   openInline(project: Project) {
     this.disk = null;
     this.inline = project;
-    this.seenText = new Map(Object.entries(project.files));
+    this.seenText.clear();
+    for (const [name, text] of Object.entries(project.files)) this.seenText.seen(name, text);
   }
 
   /** Open the project of a .scad file on disk without rendering it. */
@@ -125,29 +127,27 @@ export class ProjectSession {
       await mkdir(dirname(path), { recursive: true });
       await writeFile(path, text);
     }
-    this.seenText.set(name, text);
+    this.seenText.seen(name, text);
   }
 
   /** The agent has now seen this text of the file. */
   seen(name: string, text: string) {
-    this.seenText.set(name, text);
+    this.seenText.seen(name, text);
   }
 
   /** The agent no longer knows this file's text (it was changed by something it didn't read). */
   forget(name: string) {
-    this.seenText.delete(name);
+    this.seenText.forget(name);
   }
 
   /** The text the agent last saw of the file, if any. */
   lastSeen(name: string): string | undefined {
-    return this.seenText.get(name);
+    return this.seenText.lastSeen(name);
   }
 
   /** Refuse to change a file the agent hasn't read, or one that changed since it did. */
   assertFresh(name: string, now: string) {
-    const seen = this.seenText.get(name);
-    if (seen === undefined) throw new SessionError(`Read ${name} with read_file before changing it, so the change is made on the text as it is.`);
-    if (seen !== now) throw new SessionError(`${name} changed since you last read it (the person may have edited it in the app, or a note was added): read it again, then make the change.`);
+    this.seenText.assertFresh(name, now);
   }
 
   /** The absolute path of a project file, checked to resolve inside the project folder, symlinks included. */

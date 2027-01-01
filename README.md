@@ -77,14 +77,19 @@ While a catalog is connected, **Save** in the file controls still writes to your
 
 ## Agents
 
-### MCP (headless)
+### MCP: an agent working in ScadDesigner
 
 ```sh
 claude mcp add scad-designer -- npx tsx /path/to/ScadDesigner/src/node/mcp/main.ts   # Claude Code
 codex mcp add scad-designer -- npx tsx /path/to/ScadDesigner/src/node/mcp/main.ts    # Codex
 ```
 
-It renders with the native OpenSCAD on the machine (`OPENSCAD_BIN`, or `openscad` on the `PATH`) and the bundled BOSL2 (run `npm run fetch:openscad` once; `status` lists it under the engine's libraries). The agent edits `.scad` files with its own file tools or with `read_file`/`edit_file`, and uses these:
+For Claude Desktop, add the same command under `mcpServers` in its config. The server runs on your machine while the agent's app is open, and everything stays on it:
+
+- **With ScadDesigner open in a browser on the same machine**, press **Connect agent** in the top bar. The agent's tools then run in that tab, on what you see: its renders show in your viewport, its edits land in your editor (and on disk for a linked file), and it sees the target you opened and the notes you pinned. The tab finds the server at `127.0.0.1:7318` (`SCAD_DESIGNER_AGENT_PORT` changes it) and reconnects by itself next time; the chip in the top bar shows what the agent is doing, and a click disconnects. The server takes connections from pages on this machine only; to use a ScadDesigner served elsewhere on your network, list its address in `SCAD_DESIGNER_ORIGINS`. Files the agent names by path (a mesh to open, an STL to export) are read and written by the server, only for the call that names them.
+- **Without a tab**, the tools run headless, with the native OpenSCAD on the machine (`OPENSCAD_BIN`, or `openscad` on the `PATH`) and the bundled BOSL2 (run `npm run fetch:openscad` once; `status` lists it under the engine's libraries).
+
+`status` says which. The agent edits `.scad` files with its own file tools or with `read_file`/`edit_file`, and uses these:
 
 | Tool | What it does |
 |---|---|

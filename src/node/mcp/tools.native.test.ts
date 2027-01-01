@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NativeEngine } from "@/node/native-engine";
-import { createHandler } from "@/node/mcp/protocol";
+import { createHandler } from "@/workspace/mcp/protocol";
 import { createPrompts, createTools, INSTRUCTIONS, serverInstructions } from "@/node/mcp/tools";
 import { loadSkills } from "@/node/skill-files";
 import { Workspace } from "@/workspace/workspace";
